@@ -4,6 +4,7 @@
     python -m opendrive serve --sim 3   # run with 3 simulated cars
     python -m opendrive scan            # list nearby cars
     python -m opendrive test-drive      # drive one car gently from the terminal
+    python -m opendrive battery-test    # time every car until its low-battery flag
 """
 
 from __future__ import annotations
@@ -90,6 +91,10 @@ def main() -> None:
     drive.add_argument("--car", help="id prefix of the car to use (from `scan`)")
     drive.add_argument("--speed", type=int, default=400)
 
+    battery = sub.add_parser("battery-test", help="drive all cars gently and time each until its low-battery flag")
+    battery.add_argument("--speed", type=int, default=400)
+    battery.add_argument("--seconds", type=float, default=120, help="maximum test length")
+
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -102,6 +107,10 @@ def main() -> None:
         asyncio.run(scan(args.seconds))
     elif args.command == "test-drive":
         asyncio.run(test_drive(args.car, args.speed))
+    elif args.command == "battery-test":
+        from .battery_test import run as battery_test
+
+        asyncio.run(battery_test(args.speed, args.seconds))
     else:
         from .server import run
 

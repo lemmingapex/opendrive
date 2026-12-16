@@ -138,6 +138,14 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 
 **Batteries:** these cells are years old. A car can report "fully charged" and still sag into low battery within a minute of driving, then shut off. The dashboard and phone show **LOW BATTERY** when the car itself raises that flag, and the hub reconnects automatically once the car is charged and woken.
 
+To check battery health, put the cars on the track and run:
+
+```bash
+python -m opendrive battery-test
+```
+
+Every car drives gently in its own lane, and each one stops as soon as it raises its low-battery flag. The report gives the time each car lasted and a verdict. A healthy car runs the full 2 minutes without the flag. Worn cells usually flag within seconds. Don't trust the charger's green light or the voltage read on the charger: worn cells report "fully charged" there too.
+
 ## Troubleshooting
 
 - **Phone can't open the page**: the phone and laptop must be on the same Wi-Fi network. Guest and corporate networks often block device-to-device traffic. On macOS, accept the "allow incoming connections" prompt for Python, or check **System Settings → Network → Firewall**. As a last resort, a phone hotspot with the laptop joined to it works.
