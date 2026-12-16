@@ -34,6 +34,7 @@
       <div id="hud-battery" class="hud-battery"></div>
     </header>
     <div class="stats">
+      <div id="stat-pos-box" class="pos-box" hidden><b id="stat-pos">–</b><small>pos</small></div>
       <div><b id="stat-speed">0</b><small>mm/s</small></div>
       <div><b id="stat-laps">0</b><small>laps</small></div>
       <div><b id="stat-last">–</b><small>last</small></div>
@@ -58,6 +59,11 @@
       </div>
     </div>
     <div id="car-alert" class="car-alert" hidden></div>
+    <div id="race-overlay" class="race-overlay" hidden>
+      <div id="race-big" class="race-big"></div>
+      <div id="race-sub" class="race-sub"></div>
+      <ol id="race-results" class="race-results"></ol>
+    </div>
   </section>
 
   <div id="toast" class="toast"></div>

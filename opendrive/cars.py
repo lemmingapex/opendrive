@@ -172,11 +172,19 @@ class Car:
     async def change_lane(self, direction: int) -> int:
         """Move one lane left (-1) or right (+1). Returns the target lane index."""
         current = self.lane if self.lane is not None else nearest_lane(self.offset or 0.0)
-        target = max(0, min(len(LANE_OFFSETS) - 1, current + direction))
+        return await self.go_to_lane(current + direction)
+
+    async def go_to_lane(self, lane: int) -> int:
+        """Drive to one of the four painted lanes (0 = left ... 3 = right)."""
+        target = max(0, min(len(LANE_OFFSETS) - 1, lane))
         self.lane = target
         self._last_lane_cmd_at = time.monotonic()
         await self.send(protocol.change_lane(LANE_OFFSETS[target], self.lane_h_speed, self.lane_h_accel))
         return target
+
+    @property
+    def reversed(self) -> bool:
+        return bool(self.flags & protocol.PARSEFLAG_REVERSED)
 
     async def u_turn(self) -> None:
         await self.send(protocol.u_turn())
@@ -276,7 +284,8 @@ class Car:
             "lowBattery": self.low_battery,
             "onCharger": self.on_charger,
             "version": self.version,
-            "speed": self.speed,
+            # Stopped cars stop reporting, so a stale speed would linger.
+            "speed": self.speed if self.target_speed else 0,
             "targetSpeed": self.target_speed,
             "lane": self.lane,
             "offset": self.offset,
@@ -284,7 +293,7 @@ class Car:
             "location": self.location,
             "flags": self.flags,
             "calibrated": self.calibrated,
-            "reversed": bool(self.flags & protocol.PARSEFLAG_REVERSED),
+            "reversed": self.reversed,
             "delocalized": self.delocalized,
         }
 

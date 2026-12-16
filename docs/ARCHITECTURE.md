@@ -46,6 +46,7 @@ Phone → hub:
 | `lane` | `dir` -1/+1 | Change lanes |
 | `uturn` | | U-turn |
 | `scan`, `stopAll`, `resetLaps` | | Dashboard race control |
+| `raceStart` / `raceAbort` / `raceEnd` | `laps` | Start a race, abort it (stops every car), leave the results screen |
 
 Hub → phone:
 
@@ -53,7 +54,7 @@ Hub → phone:
 |---|---|
 | `state` | Every car's telemetry, driver, laps and times. Sent when anything changes (≤10 Hz) and at least every 2 s, which phones use to detect a dead socket |
 | `you` | Your player id and current car. `stopped` + `reason` when the hub forced a stop |
-| `event` | `lap`, `offtrack`, `info` (race feed, toasts, haptics) |
+| `event` | `lap`, `offtrack`, `info`, and in races `race` (phase change), `countdown`, `go`, `jumpstart`, `finish`, `results` |
 | `error` | Shown as a toast |
 
 ### Latency budget
@@ -98,11 +99,14 @@ Car discovery, auto-connect, per-car colors, a phone controller (throttle, lanes
 
 Run `test-drive` on each car and record what the cars actually report: lane offsets and sign, the finish piece id, U-turn behavior, lights, and battery range. Look for unknown message ids with `-v`. Fix the constants, and then mark the "verify" table in the README as confirmed.
 
-### Phase 3: Race mode
+### Phase 3: Race mode ✅ (in [opendrive/racing.py](../opendrive/racing.py))
 
-- **Lobby → grid → countdown → race → podium**, run from the dashboard (choose 3/5/10 laps).
-- The countdown runs on the **cars' own lights**: all red, red, red, green, then throttle unlocks. Before that, the hub ignores throttle (no jump starts, or a jump start costs a time penalty).
-- Live positions by lap + progress around the track. Finish order, fastest lap, and a podium screen with confetti.
+- **Grid → countdown → race → results**, run from the dashboard (1/3/5/10 laps). Every car with a driver enters.
+- **Grid**: the hub drives each car slowly to the finish piece in its own lane (U-turning any car that faces backwards) and parks it there. Cars that don't arrive within 30 s don't start.
+- **Countdown on the cars' own lights**: three red blinks, then green. Throttle before green is a **jump start**: a 2 s penalty and no reaction time.
+- Laps count from the start signal. Live positions come from laps plus piece transitions since the line. Finished cars keep driving (a victory lap), because a car parked on a live track gets hit.
+- The race ends when everyone finishes, or 20 s after the winner. Results show total time, best lap, the fastest lap of the race (⚡) and reaction times.
+- Still to do: confetti, sound, and a lap-validity check (laps currently count in either direction, so a U-turn shuttle across the line could be abused).
 
 ### Phase 4: Track map
 

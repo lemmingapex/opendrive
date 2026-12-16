@@ -351,6 +351,10 @@ def encode_position_update(location: int, piece: int, offset: float, speed: int,
     return _msg(Msg.POSITION_UPDATE, struct.pack("<BBfHBBBHH", location, piece, offset, speed, flags, 0, 0, 0, speed))
 
 
+def encode_transition_update(offset: float, piece_idx: int = 0, prev_idx: int = 0) -> bytes:
+    return _msg(Msg.TRANSITION_UPDATE, struct.pack("<BBfBBHbBBBBB", piece_idx, prev_idx, offset, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+
 def encode_battery_response(mv: int) -> bytes:
     return _msg(Msg.BATTERY_LEVEL_RESPONSE, struct.pack("<H", mv))
 

@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import protocol
 from .cars import BleCar, Car
 from .race import LapCounter
+from .racing import COUNTDOWN, GRID, Race, RaceSettings
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class Settings:
     claim_grace_seconds: float = 30.0  # keep a car reserved for a dropped phone
     scan_seconds: float = 5.0
     sim_cars: int = 0
+    race: RaceSettings = field(default_factory=RaceSettings)
 
 
 @dataclass
@@ -61,6 +63,8 @@ class Hub:
         self._events: list[dict] = []
         self._warned_low: set[str] = set()
         self._tasks: list[asyncio.Task] = []
+        self.race = Race(self._emit, settings.race)
+        self.race.on_phase = self._on_race_phase
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -75,6 +79,7 @@ class Hub:
             self._tasks.append(asyncio.create_task(self._maintenance_loop(), name="maintenance"))
 
     async def stop(self) -> None:
+        self.race.abort()
         for task in self._tasks:
             task.cancel()
         cars = list(self.cars.values())
@@ -166,10 +171,15 @@ class Hub:
     def _on_car_event(self, car: Car, msg: dict) -> None:
         kind = msg["type"]
         if kind == "position":
-            lap = self.laps[car.id].update(msg["piece"], time.monotonic())
-            if lap and lap["kind"] == "lap":
+            now = time.monotonic()
+            self.race.on_position(car, msg["piece"], now)
+            lap = self.laps[car.id].update(msg["piece"], now)
+            # Racers get lap events from the race itself.
+            if lap and lap["kind"] == "lap" and not (self.race.active and self.race.is_entrant(car.id)):
                 driver = self._driver_of(car.id)
                 self._emit({**lap, "carId": car.id, "car": car.name, "driver": driver.name if driver else None})
+        elif kind == "transition":
+            self.race.on_transition(car, time.monotonic())
         elif kind == "delocalized":
             self._emit({"kind": "offtrack", "carId": car.id, "car": car.name})
         elif kind == "vehicle_status" and msg["low_battery"] and car.id not in self._warned_low:
@@ -186,6 +196,7 @@ class Hub:
         return next((p for p in self.players.values() if p.car_id == car_id), None)
 
     async def stop_all(self) -> None:
+        self.race.abort()
         for car in self.cars.values():
             if car.connected:
                 car.set_speed(0, self.settings.brake)
@@ -240,6 +251,18 @@ class Hub:
             await self._hello(client, msg)
             return
 
+        if kind == "raceStart":
+            await self.start_race(msg.get("laps", 3))
+            return
+        if kind == "raceAbort":
+            if self.race.active:
+                await self.stop_all()
+                self.info("Race aborted")
+            return
+        if kind == "raceEnd":
+            self.race.end()
+            return
+
         if kind in ("scan", "stopAll", "resetLaps"):
             if kind == "scan":
                 asyncio.create_task(self.scan())
@@ -267,6 +290,8 @@ class Hub:
             except (TypeError, ValueError):
                 throttle = 0.0
             player.throttle = throttle if 0.0 <= throttle <= 1.0 else 0.0  # also rejects NaN
+            if player.car_id and not self.race.allow_throttle(player.car_id, player.throttle, now):
+                return  # the race controls this car right now (grid, countdown, penalty)
             self._apply_throttle(player)
             return
         if kind == "claim":
@@ -320,6 +345,9 @@ class Hub:
         if car is None:
             await player.client.send({"type": "error", "message": "That car is gone"})
             return
+        if self.race.active and not self.race.is_entrant(car_id):
+            await player.client.send({"type": "error", "message": "Race in progress: join the next one"})
+            return
         holder = self._driver_of(car_id)
         if holder and holder is not player:
             await player.client.send({"type": "error", "message": f"{car.name} is taken by {holder.name}"})
@@ -334,6 +362,36 @@ class Hub:
             return
         asyncio.create_task(car.identify())
 
+    # -- race mode -------------------------------------------------------------
+
+    async def start_race(self, laps) -> None:
+        if self.race.active:
+            self.info("A race is already running")
+            return
+        try:
+            laps = max(1, min(50, int(laps)))
+        except (TypeError, ValueError):
+            laps = 3
+        entrants = []
+        for player in self.players.values():
+            car = self.cars.get(player.car_id or "")
+            if player.client and car and car.connected:
+                entrants.append((car, player.name))
+        if not entrants:
+            self.info("To race, at least one player needs to pick a connected car")
+            return
+        self.race.start(entrants, laps)
+        self.info(f"Race: {laps} lap{'s' if laps != 1 else ''}, {len(entrants)} car{'s' if len(entrants) != 1 else ''}. Lining up!")
+
+    async def _on_race_phase(self, phase: str) -> None:
+        """Grid and countdown: zero every racer's throttle on their phone."""
+        reasons = {GRID: "Race! Your car is driving to the grid", COUNTDOWN: "Countdown! Hands off the throttle"}
+        if phase not in reasons:
+            return
+        for player in list(self.players.values()):
+            if player.car_id and self.race.is_entrant(player.car_id):
+                await self._force_stop(player, reasons[phase])
+
     # -- broadcasting ----------------------------------------------------------
 
     def info(self, text: str) -> None:
@@ -342,6 +400,7 @@ class Hub:
 
     def _emit(self, event: dict) -> None:
         self._events.append({"type": "event", **event})
+        self._dirty = True
 
     def snapshot(self) -> dict:
         cars = []
@@ -363,6 +422,7 @@ class Hub:
             "sim": bool(self.settings.sim_cars),
             "joinUrl": self.join_url,
             "maxSpeed": self.settings.max_speed,
+            "race": self.race.snapshot(time.monotonic()),
         }
 
     async def _broadcast(self, message: dict) -> None:

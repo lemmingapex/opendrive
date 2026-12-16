@@ -133,5 +133,7 @@ class SimCar(Car):
                 self._off_track_until = now + 2.0
                 self._reply(protocol.encode_delocalized())
                 continue
+            if piece_changed:
+                self._reply(protocol.encode_transition_update(self._x + self._bias))
             if piece_changed or now - self._last_report >= POSITION_EVERY:
                 self._report_position()

@@ -17,6 +17,8 @@ nameInput.value = localStorage.getItem("od.name") || `Driver ${Math.floor(Math.r
 
 let state = null;
 let myCarId = null;
+let goUntil = 0; // show "GO!" until this time
+let resultsDismissed = false;
 let throttle = 0;
 let lastSent = { value: -1, at: 0 };
 
@@ -56,9 +58,32 @@ function onMessage(msg) {
 }
 
 function onEvent(ev) {
+  const mine = Boolean(myCarId && state?.race?.entries?.[myCarId]);
+  if (ev.kind === "race") {
+    if (ev.phase !== "results") resultsDismissed = false;
+    return;
+  }
+  if (ev.kind === "countdown" && mine) {
+    navigator.vibrate?.(80);
+    return;
+  }
+  if (ev.kind === "go" && mine) {
+    goUntil = performance.now() + 1000;
+    navigator.vibrate?.(300);
+    render();
+    setTimeout(render, 1050);
+    return;
+  }
   if (ev.carId !== myCarId) return;
-  if (ev.kind === "lap") {
-    toast(`Lap ${ev.lap} · ${formatLap(ev.time)}${ev.best ? " ★ best" : ""}`);
+  if (ev.kind === "jumpstart") {
+    toast(`JUMP START! +${ev.penalty}s penalty`);
+    navigator.vibrate?.([100, 60, 100, 60, 100]);
+  } else if (ev.kind === "finish") {
+    toast(ev.place === 1 ? `🏆 YOU WIN! ${formatLap(ev.time)}` : `Finished P${ev.place} · ${formatLap(ev.time)}`);
+    navigator.vibrate?.([60, 40, 60, 40, 200]);
+  } else if (ev.kind === "lap") {
+    const of = ev.of ? `/${ev.of}` : "";
+    toast(`Lap ${ev.lap}${of} · ${formatLap(ev.time)}${ev.best ? " ★ best" : ""}`);
     navigator.vibrate?.([30, 40, 30]);
   } else if (ev.kind === "lowbattery") {
     toast("Battery low: charge soon");
@@ -112,10 +137,16 @@ function renderDrive(car) {
   $("#hud-name").textContent = car.driver ? `${car.name} · ${car.driver}` : car.name;
   $("#hud-battery").textContent = car.lowBattery ? "LOW BATTERY" : car.battery != null ? `${car.battery}%` : "";
   $("#hud-battery").classList.toggle("low", car.lowBattery);
+  const race = state.race;
+  const entry = race.entries[car.id];
+  const racing = Boolean(entry) && race.phase !== "idle";
+  $("#stat-pos-box").hidden = !racing;
+  $("#stat-pos").textContent = entry ? `P${entry.pos}` : "–";
   $("#stat-speed").textContent = car.speed;
-  $("#stat-laps").textContent = car.laps;
-  $("#stat-last").textContent = formatLap(car.lastLap);
-  $("#stat-best").textContent = formatLap(car.bestLap);
+  $("#stat-laps").textContent = racing ? `${entry.finishTime != null ? race.laps : entry.lap}/${race.laps}` : car.laps;
+  $("#stat-last").textContent = formatLap(racing ? entry.lastLap : car.lastLap);
+  $("#stat-best").textContent = formatLap(racing ? entry.bestLap : car.bestLap);
+  renderRace(race, entry);
   document.querySelectorAll("#lane-pips i").forEach((pip, i) => pip.classList.toggle("on", car.lane === i));
 
   let problem = "";
@@ -125,6 +156,60 @@ function renderDrive(car) {
   alert.textContent = problem;
   alert.hidden = !problem;
 }
+
+function renderRace(race, entry) {
+  let big = "";
+  let sub = "";
+  let tone = "";
+  let rows = "";
+  if (entry && race.phase === "grid") {
+    const waiting = Object.values(race.entries).filter((e) => !e.gridded && !e.dns).length;
+    big = entry.gridded ? "ON THE GRID" : "LINING UP";
+    sub = entry.gridded ? `Waiting for ${waiting} more car${waiting === 1 ? "" : "s"}` : "Your car is driving to the start line";
+  } else if (entry && race.phase === "countdown") {
+    big = String(race.countdown || "");
+    sub = "Hit the throttle on GREEN";
+    tone = "tone-red";
+  } else if (entry && race.phase === "racing" && performance.now() < goUntil) {
+    big = "GO!";
+    tone = "tone-green";
+  } else if (entry && race.phase === "racing" && entry.penalty > 0) {
+    big = "JUMP START";
+    sub = `Penalty: ${entry.penalty.toFixed(1)}s`;
+    tone = "tone-red";
+  } else if (race.phase === "results" && race.results.length && !resultsDismissed) {
+    const mine = race.results.find((r) => r.carId === myCarId);
+    big = !mine ? "RESULTS" : mine.place === 1 ? "🏆 YOU WIN" : mine.place ? `P${mine.place}` : mine.status.toUpperCase();
+    sub = "Tap to close";
+    tone = "tone-results";
+    rows = race.results
+      .map((r) => {
+        const place = r.place ?? r.status.toUpperCase();
+        const extra = r.reaction != null ? ` · react ${r.reaction.toFixed(2)}s` : r.jumpStart ? " · jump start" : "";
+        return `<li class="${r.carId === myCarId ? "me" : ""}" style="--car:${r.color}">
+          <b>${place}</b><span>${escapeHtml(r.driver)}</span>
+          <em>${r.time != null ? formatLap(r.time) : "–"}${r.fastest ? " ⚡" : ""}${extra}</em></li>`;
+      })
+      .join("");
+  }
+  const overlay = $("#race-overlay");
+  overlay.hidden = !big;
+  overlay.className = `race-overlay ${tone}`;
+  $("#race-big").textContent = big;
+  $("#race-sub").textContent = sub;
+  if (rows !== lastResultRows) {
+    $("#race-results").innerHTML = rows;
+    lastResultRows = rows;
+  }
+}
+let lastResultRows = "";
+
+$("#race-overlay").addEventListener("click", () => {
+  if (state?.race?.phase === "results") {
+    resultsDismissed = true;
+    render();
+  }
+});
 
 let toastTimer = null;
 function toast(text) {

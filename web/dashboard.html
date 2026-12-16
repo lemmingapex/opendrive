@@ -11,11 +11,26 @@
     <h1 class="brand">OPEN<span>DRIVE</span></h1>
     <div class="dash-actions">
       <span id="dash-conn" class="badge off">offline</span>
+      <div class="race-controls">
+        <label id="race-laps-box">Laps
+          <select id="race-laps">
+            <option>1</option><option selected>3</option><option>5</option><option>10</option>
+          </select>
+        </label>
+        <button id="race-start" class="go">Start race</button>
+        <button id="race-again" class="go" hidden>Race again</button>
+        <button id="race-free" hidden>Free drive</button>
+        <button id="race-abort" hidden>Abort race</button>
+      </div>
       <button id="scan">Scan for cars</button>
       <button id="reset">Reset laps</button>
       <button id="stop-all" class="danger">STOP ALL</button>
     </div>
   </header>
+  <div id="race-bar" class="race-bar" hidden>
+    <span id="race-title"></span>
+    <b id="race-clock"></b>
+  </div>
 
   <main class="dash-main">
     <section class="standings">
@@ -36,6 +51,11 @@
   </main>
 
   <div id="banner" class="banner"></div>
+  <div id="countdown" class="countdown"></div>
+  <section id="results" class="results" hidden>
+    <h2>Results</h2>
+    <ol id="podium" class="podium"></ol>
+  </section>
   <script type="module" src="/static/js/dashboard.js"></script>
 </body>
 </html>

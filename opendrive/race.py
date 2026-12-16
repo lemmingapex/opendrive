@@ -2,6 +2,7 @@
 
 A lap is counted each time a car enters the finish piece from a different
 piece. The first crossing just starts the clock (lap 0 -> timing lap 1).
+Piece transitions within a lap give a progress measure for live positions.
 """
 
 from __future__ import annotations
@@ -21,12 +22,26 @@ class LapCounter:
     best_lap: float | None = None
     lap_started_at: float | None = None
     last_piece: int | None = None
+    pieces_into_lap: int = 0  # transitions since the finish line
+    piece_entered_at: float = 0.0
 
     def reset(self) -> None:
         self.laps = 0
         self.last_lap = None
         self.best_lap = None
         self.lap_started_at = None
+        self.pieces_into_lap = 0
+
+    def start_at(self, now: float, piece: int | None) -> None:
+        """Start timing lap 1 right now (race start) instead of at the first crossing."""
+        self.reset()
+        self.lap_started_at = now
+        self.last_piece = piece
+        self.piece_entered_at = now
+
+    def on_transition(self, now: float) -> None:
+        self.pieces_into_lap += 1
+        self.piece_entered_at = now
 
     def update(self, piece: int, now: float) -> dict | None:
         """Feed a road piece report. Returns a lap event dict when a lap completes."""
@@ -36,6 +51,7 @@ class LapCounter:
         if piece != self.finish_piece:
             return None
 
+        self.pieces_into_lap = 0
         if self.lap_started_at is None:
             self.lap_started_at = now
             return {"kind": "start"}

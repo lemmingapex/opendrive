@@ -98,6 +98,17 @@ To stop every car at once, press **STOP ALL** on the dashboard (or press Esc), o
 
 Options: `--max-speed 1200` (mm/s at full throttle, default 1000), `--flip-lanes`, `--port`, `-v` (debug logging, including any car messages the decoder doesn't recognize).
 
+### 7. Race!
+
+With everyone holding a car, pick the number of laps on the dashboard and press **Start race**:
+
+1. **Lining up**: the hub drives every car to the start line, each in its own lane. Hands off: throttles are locked.
+2. **Countdown**: the cars' engine lights blink **red, red, red**, then turn **green**. Phones and the dashboard count down with them. Touch the throttle before green and you get a **2-second jump-start penalty**.
+3. **Race**: positions, laps and the race clock update live. When you finish, keep driving: it's a victory lap.
+4. **Results**: podium, total times, best laps, the race's fastest lap ⚡ and everyone's reaction time. Press **Race again** or **Free drive**.
+
+**Abort race** or **STOP ALL** stops every car immediately.
+
 ---
 
 ## Safety behavior
@@ -121,9 +132,9 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | Lane changes move the car, and the car reports its new offset | ✅ Confirmed |
 | Car reports low battery / on charger (message 0x3F) | ✅ Decoded and shown in the UI |
 | Location ids encode the physical lane (16 fine lanes, 4 per painted lane) | ✅ Confirmed. Cars are auto-calibrated from it, so they land in the four painted lanes wherever they start |
-| Negative offset is "left" | ❓ If the buttons feel reversed, run with `--flip-lanes` |
+| Negative offset is "left" | ✅ Confirmed: ◀ moves the car to its own left (`--flip-lanes` exists if a car ever disagrees) |
 | U-turn (0x32) | ✅ Confirmed. Position flag 0x40 is set while driving backwards |
-| Engine color via lights pattern (0x33) | ❓ Unconfirmed |
+| Engine color via lights pattern (0x33) | ✅ Confirmed: the race countdown blinks red, red, red, then green on a real car |
 
 **Batteries:** these cells are years old. A car can report "fully charged" and still sag into low battery within a minute of driving, then shut off. The dashboard and phone show **LOW BATTERY** when the car itself raises that flag, and the hub reconnects automatically once the car is charged and woken.
 
