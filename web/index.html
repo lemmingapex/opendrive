@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b0d12">
+  <title>OpenDrive</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="controller">
+  <div id="conn" class="conn-banner" hidden>Reconnecting to hub…</div>
+
+  <section id="pick" class="screen pick">
+    <h1 class="brand">OPEN<span>DRIVE</span></h1>
+    <label class="field">
+      <span>Your name</span>
+      <input id="name" maxlength="20" autocomplete="nickname" enterkeyhint="done" spellcheck="false">
+    </label>
+    <h2>Pick a car</h2>
+    <div id="car-list" class="car-list"></div>
+    <p id="no-cars" class="hint" hidden>
+      No cars yet. Wake cars by setting them on the charger and lifting them off,
+      put them on the track, then press <b>Scan</b> on the dashboard.
+    </p>
+  </section>
+
+  <section id="drive" class="screen drive" hidden>
+    <header class="hud">
+      <button id="leave" class="ghost">‹ Cars</button>
+      <div class="hud-car"><span class="swatch"></span><span id="hud-name"></span></div>
+      <div id="hud-battery" class="hud-battery"></div>
+    </header>
+    <div class="stats">
+      <div><b id="stat-speed">0</b><small>mm/s</small></div>
+      <div><b id="stat-laps">0</b><small>laps</small></div>
+      <div><b id="stat-last">–</b><small>last</small></div>
+      <div><b id="stat-best">–</b><small>best</small></div>
+      <div class="lane-pips" id="lane-pips"><i></i><i></i><i></i><i></i></div>
+    </div>
+    <div class="pad">
+      <div class="left">
+        <div class="lanes">
+          <button id="lane-left" class="big" aria-label="Lane left">◀</button>
+          <button id="lane-right" class="big" aria-label="Lane right">▶</button>
+        </div>
+        <div class="aux">
+          <button id="uturn">U-TURN</button>
+          <button id="stop" class="danger">STOP</button>
+        </div>
+      </div>
+      <div id="throttle" class="throttle" role="slider" aria-label="Throttle">
+        <div class="fill"></div>
+        <div class="thumb"></div>
+        <span class="label">THROTTLE</span>
+      </div>
+    </div>
+    <div id="car-alert" class="car-alert" hidden></div>
+  </section>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="/static/js/controller.js"></script>
+</body>
+</html>

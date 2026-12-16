@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenDrive · Dashboard</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="dashboard">
+  <header class="dash-head">
+    <h1 class="brand">OPEN<span>DRIVE</span></h1>
+    <div class="dash-actions">
+      <span id="dash-conn" class="badge off">offline</span>
+      <button id="scan">Scan for cars</button>
+      <button id="reset">Reset laps</button>
+      <button id="stop-all" class="danger">STOP ALL</button>
+    </div>
+  </header>
+
+  <main class="dash-main">
+    <section class="standings">
+      <div id="cards" class="cards"></div>
+      <div id="empty" class="empty" hidden>
+        <h2>No cars yet</h2>
+        <p>Wake each car by setting it on its charger and lifting it off, put it on the track, then press <b>Scan for cars</b>.</p>
+      </div>
+    </section>
+    <aside class="side">
+      <div class="join">
+        <img src="/qr.svg" alt="QR code to join">
+        <p>Scan to join<br><b id="join-url"></b></p>
+      </div>
+      <h3>Race feed</h3>
+      <ol id="feed" class="feed"></ol>
+    </aside>
+  </main>
+
+  <div id="banner" class="banner"></div>
+  <script type="module" src="/static/js/dashboard.js"></script>
+</body>
+</html>
