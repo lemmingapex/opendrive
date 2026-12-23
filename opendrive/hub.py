@@ -94,6 +94,7 @@ class Hub:
         self._dirty = True
         self._events: list[dict] = []
         self._warned_low: set[str] = set()
+        self._told_off: set[str] = set()  # cars reported off the track, until they read a code again
         self._tasks: list[asyncio.Task] = []
         self.race = Race(self._emit, settings.race)
         self.race.on_phase = self._on_race_phase
@@ -211,6 +212,7 @@ class Hub:
         tracker = self.trackers.get(car.id)
         if kind == "position" and tracker:
             now = time.monotonic()
+            self._told_off.discard(car.id)
             self._on_track_events(car, tracker.on_position(msg["piece"], car.reading_backwards, now), now)
             self.race.on_position(car, msg["piece"], now)  # after the tracker: it asks which way the car faces
         elif kind == "transition" and tracker:
@@ -222,7 +224,9 @@ class Hub:
         elif kind == "uturn" and tracker:
             tracker.on_uturn()
         elif kind == "delocalized":
-            self._emit({"kind": "offtrack", "carId": car.id, "car": car.name})
+            if car.id not in self._told_off:  # lying on its side with the wheels spinning, a car says so every second
+                self._told_off.add(car.id)
+                self._emit({"kind": "offtrack", "carId": car.id, "car": car.name})
         elif kind == "vehicle_status" and msg["low_battery"] and car.id not in self._warned_low:
             self._warned_low.add(car.id)
             self._emit({"kind": "lowbattery", "carId": car.id, "car": car.name})
@@ -390,6 +394,8 @@ class Hub:
         t = max(0.0, min(1.0, player.throttle))
         if t < 0.02:
             return 0
+        if car.off_track:
+            return s.min_speed  # racing its wheels on the carpet only makes them dirty; this is enough to find the track again
         top = max(s.min_speed, s.max_speed * self.records.handicaps.get(car.id, 100) / 100)
         speed = s.min_speed + t * (top - s.min_speed)
         if self.race.battle and self.race.phase == RACING:

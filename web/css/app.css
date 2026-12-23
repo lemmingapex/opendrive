@@ -539,11 +539,17 @@ button.go { background: var(--good); border-color: transparent; color: #04120a; 
 .drive { grid-template-rows: auto auto auto 1fr; }
 .weapons { display: grid; gap: 8px; }
 .weapons button { padding: 0; border-radius: 14px; }
-.weapons .fire { min-height: 64px; font-size: 24px; font-weight: 900; font-style: italic; letter-spacing: 0.08em; background: #c5221a; border-color: transparent; color: #fff; }
+.weapons .fire { min-height: 64px; font-size: 24px; font-weight: 900; font-style: italic; letter-spacing: 0.08em; background: #7d1f19; border-color: transparent; color: #fff; }
+.weapons .fire small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 700; font-style: normal; letter-spacing: 0; opacity: 0.75; }
+.weapons .fire.locked { background: #ff2d20; box-shadow: 0 0 18px #ff2d20; }
+.weapons .fire.locked small { opacity: 1; }
 .specials { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .specials button { display: grid; justify-items: center; align-content: center; min-height: 54px; }
 .specials b { font-size: 20px; line-height: 1.1; }
-.specials small { color: var(--muted); font-size: 11px; }
+.specials small { color: var(--muted); font-size: 10px; letter-spacing: -0.02em; line-height: 1.2; }
+@media (orientation: portrait) and (min-height: 640px) {
+  .weapons .fire { min-height: 130px; }
+}
 .weapons button.empty { opacity: 0.4; }
 .weapons button.active { border-color: #fff; box-shadow: 0 0 14px #fff; }
 .drive.armed .left { grid-template-rows: 1fr auto auto; gap: 8px; }

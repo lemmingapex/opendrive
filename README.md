@@ -130,7 +130,7 @@ Pick a **Mode** next to the lap count (battles need the track map):
 
 | Weapon | Energy | What it does |
 |---|---|---|
-| **FIRE** (hold it) | 12 | Hits the nearest car ahead, in your lane or the next: 10 damage, and it slows down for a moment |
+| **FIRE** (hold it) | 12 | Hits the nearest car ahead, in your lane or the next: 10 damage, and it slows down for a moment. The button lights up and names your target when a shot would hit |
 | 💣 Mine | 35 | Stays on the track in your lane. The first car over it takes 25 damage and spins out. After 3 seconds that can be you |
 | 🧲 Tractor beam (hold it) | 10, then 22 a second | Holds back the car ahead in your lane and speeds you up |
 | ⚡ EMP | 60 | Everyone near you, in front or behind, crawls and can't shoot for 1.5 seconds |

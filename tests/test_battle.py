@@ -36,6 +36,17 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(b.speed_effect("near", self.now + 1), (1.0, None))
         self.assertFalse(b.action("a", "blaster", self.now + 0.1))  # still cooling down
 
+    def test_the_phone_knows_who_is_in_its_sights(self):
+        b = self.battle("a", "b")
+        aim = lambda: b.fighter_snapshot("a", self.now)["aim"]
+        self.assertIsNone(aim())  # nobody located yet
+        self.tick(b, a=(0, 1), b=(600, 2))
+        self.assertEqual(aim(), "B")
+        self.tick(b, a=(0, 1), b=(600, 3))
+        self.assertIsNone(aim())  # two lanes over
+        self.tick(b, a=(0, 1), b=(1500, 1))
+        self.assertIsNone(aim())
+
     def test_blaster_out_of_range_misses_but_costs_energy(self):
         b = self.battle("a", "b")
         self.tick(b, a=(0, 1), b=(1500, 1))

@@ -123,7 +123,7 @@ Checked on a real Groundshock, and recorded in [tests/fixtures/](../tests/fixtur
 - **Laps start at the painted line**: piece 33 is the first piece of the map and 34 the last.
 - **Changed tracks**: the same unknown piece reported twice within a minute marks the map stale. One-off unknown pieces are misreads (about 1 report in 400) and are ignored. Laps fall back to the simple rule until the track is re-mapped.
 - **Following cars**: each car's tracker steps one piece per transition (backwards when reversed) and is corrected by position reports. Repeated ids (two 18s) are told apart by the piece before. The dashboard draws the track with a live dot per car, slid along between updates at the car's speed.
-- **Lap validity**: a crossing counts only if the car drove at least all but one piece since the line. Tested against a real recording of a U-turn shuttle.
+- **Lap validity**: a crossing counts only if the car drove at least all but one piece since the line. If the hub lost track of the car on the way (a hard bump can look like a joint), the lap counts, but not for the records. Tested against a real recording of a U-turn shuttle.
 - **Gaps**: each lap counter records when a car first reached each piece of each lap. The gap to the leader is the difference at the same point.
 - Not yet: the position within a piece comes from speed × time since the transition. Location ids also encode it (straights have 3 rows per lane), which could make battle-mode hit checks more precise.
 
@@ -137,6 +137,7 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 - **Modes**: *Battle race* and *Last car standing* (three lives). A takedown refills the winner's energy instead of giving a time bonus, so the order at the line is the result.
 - Positions within a piece are dead reckoning from the last joint (tens of mm off), so ranges are generous and mines trigger on "passed it in this lane".
 - Checked with four real cars in a 3-lap battle race: hits and knockouts slowed the cars as intended, and all four finished. *Last car standing* needs its sudden death: with 2.5 times the damage alone, two evenly matched cars on a 6.9 m track met once in two minutes and nobody was knocked out. So in sudden death the blaster's range also grows by 10 cm a second. With that, two real cars played to a winner in 92 seconds.
+- **First game with a person on a real phone** (against three computer drivers): of 67 shots, 40 had nobody in range and 11 had the car two or more lanes over, and nothing on the phone said so. Now `aim` in each fighter's state names who a shot would hit, and FIRE lights up. Lane changes took about a third of a second from the hub getting the press to the car being done.
 - Left out: a *time trial* mode. Lap records cover it: drive alone and beat the table.
 
 **Driving assists** ([opendrive/driving.py](../opendrive/driving.py)), always on:

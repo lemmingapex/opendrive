@@ -241,6 +241,35 @@ class HubLearningTests(unittest.TestCase):
         car.handle_message(protocol.encode_position_update(1, 33, -64.5, 400))
         return [e for e in hub._events]
 
+    def test_a_bump_that_looks_like_a_joint_does_not_cost_the_lap(self):
+        # From a real race: hit from behind on piece 17, Skull felt two joints at
+        # once and missed the codes. The next piece, 23, was then as near ahead
+        # as behind, the hub lost the car, and its lap wasn't counted.
+        layout = [(33, 0, False), (20, -1, False), (36, 0, False), (17, -1, False), (23, 1, True), (17, 1, True),
+                  (23, -1, False), (20, -1, False), (34, 0, False)]
+        t = CarTracker(TrackMap.from_pieces(layout))
+        now, lines = 0.0, []
+        for lap in range(3):
+            for i, (piece, _, flipped) in enumerate(layout):
+                now += 1
+                lines += [e for e in t.on_transition(now) if e["kind"] == "line"]
+                if lap == 1 and i == 3:
+                    t.on_transition(now)  # the bump
+                    continue
+                lines += [e for e in t.on_position(piece, flipped, now) if e["kind"] == "line"]
+                if lap == 1 and i == 4:
+                    self.assertEqual((t.index, t.backwards), (4, False))
+        self.assertEqual([e["valid"] for e in lines[1:]], [True, True])
+
+    def test_a_car_the_hub_lost_gets_the_benefit_of_the_doubt(self):
+        t = CarTracker(TrackMap.from_pieces(BIG_TRACK))
+        t.on_position(33, False, 1.0)
+        t.index = None
+        t.steps = None  # what losing it does
+        t.on_position(34, False, 2.0)
+        t.on_transition(3.0)
+        self.assertEqual([e["valid"] for e in t.on_position(33, False, 3.1) if e["kind"] == "line"], [None])
+
     def test_two_clean_laps_teach_the_hub_the_track(self):
         hub = Hub(Settings())
         events = self.replay_into_hub(hub)

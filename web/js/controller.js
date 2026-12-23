@@ -290,7 +290,7 @@ function renderBattle(race, entry) {
   if (kinds.join() !== weaponsShown) {
     weaponsShown = kinds.join();
     $("#specials").innerHTML = kinds
-      .map((k) => `<button data-weapon="${k}" aria-label="${weapons[k].name}"><b>${weapons[k].icon}</b><small>${weapons[k].energy}</small></button>`)
+      .map((k) => `<button data-weapon="${k}" aria-label="${weapons[k].name}"><b>${weapons[k].icon}</b><small>${weapons[k].name}</small><small>⚡${weapons[k].energy}</small></button>`)
       .join("");
   }
   document.querySelectorAll("[data-weapon]").forEach((el) => {
@@ -298,6 +298,8 @@ function renderBattle(race, entry) {
     el.classList.toggle("empty", b.energy < weapons[k].energy || b.down > 0 || b.zapped);
     el.classList.toggle("active", (k === "shield" && b.shield) || (k === "boost" && b.boost) || (k === "tractor" && !!b.pulling));
   });
+  $("#fire").classList.toggle("locked", Boolean(b.aim));
+  $("#aim").textContent = b.aim ? `🎯 ${b.aim}` : "no target";
   $("#hp-bar").style.width = `${b.hp}%`;
   $("#hp-text").textContent = `♥ ${b.hp}`;
   $("#energy-bar").style.width = `${b.energy}%`;
@@ -454,6 +456,7 @@ function stopFiring() {
   if (beaming) hub.send({ type: "fire", weapon: "tractor", on: false });
   beaming = false;
 }
+let pressedAt = 0;
 const held = new Map(); // pointer id -> weapon button, so two thumbs don't mix
 $("#weapons").addEventListener("pointerdown", (e) => {
   const el = e.target.closest("[data-weapon]");
@@ -461,6 +464,7 @@ $("#weapons").addEventListener("pointerdown", (e) => {
   e.preventDefault();
   const weapon = el.dataset.weapon;
   held.set(e.pointerId, el);
+  pressedAt = performance.now();
   el.classList.add("pressed");
   navigator.vibrate?.(12);
   fire(weapon, el);
@@ -475,6 +479,7 @@ for (const type of ["pointerup", "pointercancel"]) {
     if (!el) return;
     held.delete(e.pointerId);
     el.classList.remove("pressed");
+    if (el.dataset.weapon === "tractor" && performance.now() - pressedAt < 400) toast("🧲 Hold it down to pull");
     if (el.dataset.weapon === "blaster" || el.dataset.weapon === "tractor") stopFiring();
   });
 }

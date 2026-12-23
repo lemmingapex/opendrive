@@ -6,7 +6,7 @@ import unittest
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from opendrive.hub import Settings
+from opendrive.hub import Player, Settings
 from opendrive.server import HUB, make_app
 
 
@@ -89,6 +89,18 @@ class HubSimTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(car.offset, 45)  # the right-most painted lane
         self.assertAlmostEqual(car._x, 67.5, delta=5)  # and physically there
         await ws.close()
+
+    async def test_a_car_off_the_track_crawls_and_is_reported_once(self):
+        car = next(iter(self.hub.cars.values()))
+        player = Player("p", "Ana", car_id=car.id, throttle=1.0)
+        self.assertGreater(self.hub._allowed_speed(player, car), self.hub.settings.min_speed)
+        said = []
+        self.hub._emit = said.append
+        car.driving_since = car._off_since = time.monotonic() - 10
+        for _ in range(3):
+            self.hub._on_car_event(car, {"type": "delocalized"})
+        self.assertEqual([e["kind"] for e in said], ["offtrack"])
+        self.assertEqual(self.hub._allowed_speed(player, car), self.hub.settings.min_speed)
 
     async def test_silent_phone_stops_car(self):
         ws = await self.join()

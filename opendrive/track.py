@@ -429,6 +429,7 @@ class CarTracker:
                 self._enter(now)
             elif was_located:
                 self.index = None  # lost: wait for a piece that pins it down
+                self.steps = None  # and don't blame the driver for pieces nobody counted
         if self.index is not None:
             self.backwards = read_backwards != self.map.pieces[self.index].flipped
 
@@ -479,6 +480,9 @@ class CarTracker:
         if len(cands) > 1 and self.index is not None:
             nearest = min(abs(_circular(k - self.index, n)) for k in cands)
             cands = [k for k in cands if abs(_circular(k - self.index, n)) == nearest]
+        if len(cands) > 1:  # as near ahead as behind: it's still going the way it was
+            same_way = [k for k in cands if (read_backwards != self.map.pieces[k].flipped) == self.backwards]
+            cands = same_way or cands
         return cands[0] if len(cands) == 1 else None
 
     def mm(self, now: float, speed: float) -> float | None:
