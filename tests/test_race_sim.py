@@ -6,9 +6,13 @@ import unittest
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from opendrive import protocol
+from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, Car, assign_lanes
 from opendrive.hub import Settings
 from opendrive.racing import RaceSettings
 from opendrive.server import HUB, make_app
+from opendrive.sim import SIM_LAYOUT
+from opendrive.track import TrackMap
 
 FAST_RACE = RaceSettings(grid_speed=700, grid_timeout=20, beat_seconds=0.4, jump_start_penalty=2.0, finish_timeout=8)
 
@@ -97,7 +101,10 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
 
             await self.wait_event(dash, "countdown", 25)
             self.assertTrue(all(e.gridded for e in self.hub.race.entries.values()))
-            self.assertEqual(self.hub.cars[car_a].piece, 34)  # parked on the finish piece
+            self.assertEqual(self.hub.cars[car_a]._piece_idx, 0)  # on the line, just onto piece 33
+            self.assertLess(self.hub.cars[car_a]._dist, 40)
+            self.assertLess(self.hub.cars[car_b]._dist, 40)
+            self.assertTrue(self.hub.cars[car_a].in_lane and self.hub.cars[car_b].in_lane)
             await asyncio.sleep(0.6)  # after the hub's forced throttle reset...
             ben.throttle = 0.6  # ...Ben jumps the start
             await self.wait_event(dash, "go", 5)
@@ -128,6 +135,63 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hub.race.phase, "idle")
         await dash.close()
 
+    async def test_race_on_a_mapped_track_has_gaps_and_checked_laps(self):
+        self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")
+        ws_a, car_a = await self.join("pa", "Ana", 0)
+        ws_b, car_b = await self.join("pb", "Ben", 1)
+        ana, ben = Driver(ws_a), Driver(ws_b)
+        dash = await self.client.ws_connect("/ws")
+        await dash.send_json({"type": "hello", "role": "dashboard"})
+        gaps = []
+        try:
+            await dash.send_json({"type": "raceStart", "laps": 2})
+            await self.wait_event(dash, "go", 30)
+            ana.throttle = 1.0
+            ben.throttle = 0.5
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                msg = await asyncio.wait_for(dash.receive_json(), 5)
+                if msg["type"] == "state" and msg["race"]["phase"] == "racing":
+                    gap = msg["race"]["entries"][car_b]["gap"]
+                    if gap is not None:
+                        gaps.append(gap)
+                if msg["type"] == "event" and msg["kind"] == "results":
+                    results = msg["results"]
+                    break
+            else:
+                self.fail("race did not finish")
+        finally:
+            ana.close()
+            ben.close()
+
+        by_car = {r["carId"]: r for r in results}
+        self.assertEqual(by_car[car_a]["place"], 1)
+        self.assertEqual(by_car[car_a]["laps"], 2)
+        self.assertTrue(gaps)
+        self.assertGreater(max(gaps), 0.5)  # Ben at half throttle falls behind
+        self.assertGreaterEqual(gaps[-1], gaps[0])
+        await dash.close()
+
+    async def test_a_car_off_the_track_sits_out_and_the_rest_race(self):
+        ws_a, car_a = await self.join("pa", "Ana", 0)
+        ws_b, car_b = await self.join("pb", "Ben", 1)
+        # Lying next to the track: the wheels spin, but no road codes ever come in.
+        car = self.hub.cars[car_b]
+        car._report_position = lambda: None
+        car.handle_message(protocol.encode_status(on_track=False))
+        dash = await self.client.ws_connect("/ws")
+        await dash.send_json({"type": "hello", "role": "dashboard"})
+        await dash.send_json({"type": "raceStart", "laps": 1})
+        info = None
+        while info is None or "isn't on the track" not in info["text"]:
+            info = await self.wait_event(dash, "info", 5)
+        await self.wait_event(dash, "countdown", 25)  # without waiting out the grid timeout for Ben
+        self.assertTrue(self.hub.race.entries[car_b].dns)
+        self.assertTrue(self.hub.race.entries[car_a].gridded)
+        await dash.send_json({"type": "stopAll"})
+        for ws in (ws_a, ws_b, dash):
+            await ws.close()
+
     async def test_race_needs_a_driver(self):
         dash = await self.client.ws_connect("/ws")
         await dash.send_json({"type": "hello", "role": "dashboard"})
@@ -151,6 +215,59 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hub.cars[car_a].target_speed, 0)
         await ws_a.close()
         await dash.close()
+
+
+class FakeCar(Car):
+    """A connected car that records what it's sent."""
+
+    def __init__(self, name="x", offset=None):
+        super().__init__(name, 8, "#ff0000", lambda c, m: None)
+        self.status = "connected"
+        self.offset = offset
+        self.sent = []
+
+    async def send(self, data):
+        self.sent.append(data)
+
+    async def report(self, piece, location, flags=0):
+        self.handle_message(protocol.encode_position_update(location, piece, self.offset or 0.0, 400, flags))
+        await asyncio.sleep(0)
+
+
+class LaneTests(unittest.IsolatedAsyncioTestCase):
+    def lanes(self, offsets):
+        cars = [FakeCar(str(i), o) for i, o in enumerate(offsets)]
+        lanes = assign_lanes(cars)
+        return [lanes[c.id] for c in cars]
+
+    async def test_lanes_are_a_car_width_apart(self):
+        gaps = [b - a for a, b in zip(LANE_OFFSETS, LANE_OFFSETS[1:])]
+        self.assertEqual(gaps, [45.0] * 3)
+
+    async def test_assigned_lanes_keep_the_cars_left_to_right_order(self):
+        self.assertEqual(self.lanes([49.5, -67.5, -4.5, -13.5]), [3, 0, 2, 1])
+        self.assertEqual(self.lanes([60, 20]), [3, 2])
+
+    async def test_a_car_out_of_its_lane_is_steered_back_after_two_reports(self):
+        car = FakeCar()
+        car.lane, car.calibrated, car.offset = 1, True, -22.5
+        car.set_speed(600)
+        car.driving_since -= 1  # up to speed
+        steer = protocol.change_lane(LANE_OFFSETS[1], LANE_HOLD_SPEED, LANE_HOLD_ACCEL)
+        await car.report(51, 5 * 3)  # fine lane 5 = -22.5 mm: in lane
+        self.assertTrue(car.in_lane)
+        self.assertEqual(car.sent, [])
+        await car.report(51, 7 * 3)  # drifted 18 mm right
+        self.assertFalse(car.in_lane)
+        self.assertNotIn(steer, car.sent)  # could be a misread
+        await car.report(51, 7 * 3 + 1)
+        self.assertEqual(car.sent[-2:], [protocol.set_offset_from_road_center(-4.5), steer])
+
+    async def test_picking_a_car_up_forgets_its_lane(self):
+        car = FakeCar()
+        car.lane = 2
+        car.handle_message(protocol.encode_status(on_track=False))
+        self.assertIsNone(car.lane)
 
 
 if __name__ == "__main__":

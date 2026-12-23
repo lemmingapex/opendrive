@@ -8,6 +8,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0b0d12">
   <title>OpenDrive</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body class="controller">
@@ -19,6 +22,7 @@
       <span>Your name</span>
       <input id="name" maxlength="20" autocomplete="nickname" enterkeyhint="done" spellcheck="false">
     </label>
+    <p id="profile" class="profile" hidden></p>
     <h2>Pick a car</h2>
     <div id="car-list" class="car-list"></div>
     <p id="no-cars" class="hint" hidden>
@@ -31,8 +35,17 @@
     <header class="hud">
       <button id="leave" class="ghost">‹ Cars</button>
       <div class="hud-car"><span class="swatch"></span><span id="hud-name"></span></div>
-      <div id="hud-battery" class="hud-battery"></div>
+      <div class="hud-tools">
+        <button id="tilt" class="ghost" aria-pressed="false" aria-label="Tilt to steer">TILT</button>
+        <button id="sound" class="ghost" aria-pressed="true" aria-label="Sound">🔊</button>
+        <div id="hud-battery" class="hud-battery"></div>
+      </div>
     </header>
+    <div id="vitals" class="vitals" hidden>
+      <div class="gauge hp"><i id="hp-bar"></i><span id="hp-text"></span></div>
+      <div class="gauge energy"><i id="energy-bar"></i><span id="energy-text"></span></div>
+      <div id="score" class="score"></div>
+    </div>
     <div class="stats">
       <div id="stat-pos-box" class="pos-box" hidden><b id="stat-pos">–</b><small>pos</small></div>
       <div><b id="stat-speed">0</b><small>mm/s</small></div>
@@ -46,6 +59,10 @@
         <div class="lanes">
           <button id="lane-left" class="big" aria-label="Lane left">◀</button>
           <button id="lane-right" class="big" aria-label="Lane right">▶</button>
+        </div>
+        <div id="weapons" class="weapons" hidden>
+          <button id="fire" class="fire" data-weapon="blaster">FIRE</button>
+          <div id="specials" class="specials"></div>
         </div>
         <div class="aux">
           <button id="uturn">U-TURN</button>
@@ -66,7 +83,16 @@
     </div>
   </section>
 
+  <div id="hurt" class="hurt"></div>
   <div id="toast" class="toast"></div>
+  <dialog id="tilt-help" class="dialog">
+    <h2>Tilt to steer</h2>
+    <p>Phones only share their motion sensors with secure pages. Open this one instead:</p>
+    <p><a id="tilt-link"></a></p>
+    <p class="hint">Your phone will warn you about the certificate, because the hub made it itself. Choose
+      <b>Show Details</b> or <b>Advanced</b>, then continue. You keep your name and your car.</p>
+    <button id="tilt-close">Not now</button>
+  </dialog>
   <script type="module" src="/static/js/controller.js"></script>
 </body>
 </html>

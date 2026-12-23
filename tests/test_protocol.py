@@ -70,21 +70,21 @@ class LapTests(unittest.TestCase):
     def test_first_crossing_starts_clock_then_laps_count(self):
         laps = LapCounter()
         self.assertIsNone(laps.update(36, 0.0))
-        self.assertEqual(laps.update(34, 1.0), {"kind": "start"})
-        self.assertIsNone(laps.update(34, 1.1))  # same piece re-reported
+        self.assertEqual(laps.update(33, 1.0), {"kind": "start"})
+        self.assertIsNone(laps.update(33, 1.1))  # same piece re-reported
         laps.update(18, 3.0)
-        event = laps.update(34, 9.0)
+        event = laps.update(33, 9.0)
         self.assertEqual(event, {"kind": "lap", "lap": 1, "time": 8.0, "best": True})
         laps.update(18, 12.0)
-        event = laps.update(34, 19.0)
+        event = laps.update(33, 19.0)
         self.assertEqual((event["lap"], event["best"]), (2, False))
         self.assertEqual(laps.best_lap, 8.0)
 
     def test_ignores_implausibly_fast_laps(self):
         laps = LapCounter()
-        laps.update(34, 0.0)
-        laps.update(33, 0.5)
-        self.assertIsNone(laps.update(34, 1.0))
+        laps.update(33, 0.0)
+        laps.update(40, 0.5)
+        self.assertIsNone(laps.update(33, 1.0))
         self.assertEqual(laps.laps, 0)
 
 

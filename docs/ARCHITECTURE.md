@@ -29,10 +29,12 @@ One asyncio event loop runs everything:
 
 1. **`protocol.py`**: pure encode/decode of the Overdrive wire format (`[size][id][payload]`, little-endian). It has no I/O, so it's easy to unit-test.
 2. **`cars.py`**: a `Car` holds live telemetry (road piece, lateral offset, speed, battery) and the driving API (`set_speed`, `change_lane`, `u_turn`, colors). Speed changes are *coalesced*: the newest value wins and is sent at most every 40 ms, so a phone sliding its throttle can't flood the Bluetooth link. `BleCar` adds the bleak transport.
-3. **`sim.py`**: `SimCar` consumes the same command bytes and emits the same notification bytes as a real car, while driving a virtual oval. Everything above the transport gets exercised without hardware or drained batteries.
-4. **`race.py`**: lap detection from road-piece reports (entering piece 34 = crossing the finish line).
-5. **`hub.py`**: the game server. It tracks players (identified by a random id stored on the phone), who drives which car, throttle mapping, safety stops, and events (laps, off-track). It broadcasts a full state snapshot to every screen whenever something changes.
-6. **`server.py`**: HTTP routes, the `/ws` endpoint, and the QR code.
+3. **`sim.py`**: `SimCar` consumes the same command bytes and emits the same notification bytes as a real car (wheel distances included), while driving a copy of the real test oval. Everything above the transport gets exercised without hardware or drained batteries.
+4. **`track.py`**: the track map. A `LapRecorder` per car turns positions and transitions into pieces and finds clean laps; `map_from_laps` builds the map (piece order from the ids, curve direction from the wheel distances, standard-kit geometry). A `CarTracker` per car follows it around the map and decides when it crosses the line, and whether that crossing is a real lap. Without a map it falls back to "came off piece 34 forwards".
+5. **`race.py`**: lap timing (`LapCounter.crossed`), pieces since the line, and split times for gaps.
+6. **`racing.py`**: race mode (grid, countdown on the cars' lights, race, results), with **`battle.py`** for weapons, **`driving.py`** for speed assists and **`records.py`** for profiles and best laps.
+7. **`hub.py`**: the game server. It tracks players (identified by a random id stored on the phone), who drives which car, throttle mapping, safety stops, the track map (mapping lap, passive learning, saving it) and events (laps, off-track). It broadcasts a full state snapshot to every screen whenever something changes.
+8. **`server.py`**: HTTP routes, the `/ws` endpoint, and the QR code.
 
 ### Phone ↔ hub messages
 
@@ -40,21 +42,24 @@ Phone → hub:
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `hello` | `role` (`controller`/`dashboard`), `playerId`, `name` | First message on every (re)connect |
+| `hello` | `role` (`controller`/`dashboard`), `playerId`, `name`, `guest` | First message on every (re)connect. A `guest` (test scripts) leaves no records |
 | `claim` / `release` | `carId` | Take or give up a car |
 | `input` | `throttle` 0..1 | Sent on change and every 250 ms as a heartbeat |
 | `lane` | `dir` -1/+1 | Change lanes |
 | `uturn` | | U-turn |
 | `scan`, `stopAll`, `resetLaps` | | Dashboard race control |
-| `raceStart` / `raceAbort` / `raceEnd` | `laps` | Start a race, abort it (stops every car), leave the results screen |
+| `fire` | `weapon`, `on` (false = let go of the tractor beam) | Use a weapon |
+| `speedLevel` / `handicap` / `clearObstacle` | `level` / `carId`, `percent` / `carId` | Top speed; one car's share of it; a lost car was taken off the track |
+| `raceStart` / `raceAbort` / `raceEnd` | `laps`, `mode` (`race`/`battle`/`last`) | Start a race, abort it (stops every car), leave the results screen |
+| `mapTrack` | | Drive one car round a slow mapping lap (STOP ALL cancels it) |
 
 Hub → phone:
 
 | `type` | Meaning |
 |---|---|
-| `state` | Every car's telemetry, driver, laps and times. Sent when anything changes (≤10 Hz) and at least every 2 s, which phones use to detect a dead socket |
+| `state` | Every car's telemetry, driver, laps, times and place on the map (`track`: piece index, mm from the line, the piece's span, reversed), plus `track` (map pieces with their start poses, `version`, whether it's `stale`, and the `mapping` lap in progress). Sent when anything changes (≤10 Hz) and at least every 2 s, which phones use to detect a dead socket |
 | `you` | Your player id and current car. `stopped` + `reason` when the hub forced a stop |
-| `event` | `lap`, `offtrack`, `info`, and in races `race` (phase change), `countdown`, `go`, `jumpstart`, `finish`, `results` |
+| `event` | `lap`, `badlap` (crossed the line without driving the lap), `offtrack`, `info`, and in races `race` (phase change), `countdown`, `go`, `jumpstart`, `finish`, `results`; also `lost` (a car dropped out on the track), `record`, and in battles `shot`, `hit`, `takedown`, `respawn`, `pickup`, `out` |
 | `error` | Shown as a toast |
 
 ### Latency budget
@@ -79,15 +84,17 @@ Service `BE15BEEF-6186-407E-8381-0BD89C4D8DF4`. Write commands to `…BEE1`, sub
 | 0x90 | → car | SDK mode (required after connecting) | `on:u8, flags:u8` (`0x01` = override localization) |
 | 0x24 | → car | Set speed | `speed:i16 mm/s, accel:i16 mm/s², respect_limit:u8` |
 | 0x25 | → car | Change lane | `h_speed:u16, h_accel:u16, offset:f32 mm, hop:u8, tag:u8` |
-| 0x2C | → car | Set offset from road center | `offset:f32` (calibration) |
+| 0x2C | → car | Set offset from road center | `offset:f32`. Only changes where the car *believes* it is: follow it with a lane change to move the car |
 | 0x32 | → car | Turn | `type:u8` (3 = U-turn), `trigger:u8` (0 = now) |
+| 0x4A | → car | Stop at the next piece joint | none. The car brakes itself, with no Bluetooth delay |
 | 0x33 | → car | Lights pattern | `count:u8` + 3× `(channel, effect, start, end, cycles/10s)` |
 | 0x1A / 0x1B | ↔ | Battery request / response | `mV:u16` |
-| 0x27 | ← car | Position update | `location:u8, piece:u8, offset:f32, speed:u16, flags:u8, …` |
-| 0x29 | ← car | Transition (entered a new piece) | `…, left/right wheel distance (cm)` (useful for mapping curves) |
+| 0x27 | ← car | Position update | `location:u8, piece:u8, offset:f32, speed:u16, flags:u8, …`. Flag 0x40: reading this piece backwards (piece laid the other way round, or car driving backwards) |
+| 0x29 | ← car | Transition (entered a new piece) | `…`, then at payload bytes 14/15 the left/right wheel distance (cm) on the piece just left: the inside wheel is shorter on a curve. A U-turn also sends one spurious transition |
 | 0x2B | ← car | Delocalized (lost the track) | |
+| 0x4D | ← car | Jolt | Fires on a bump, but also on the car's own lane changes and hard stops. Two cars jolting at the same moment may have touched |
 
-Road pieces: 33/34 start/finish, 17/18/20/23 curves, 36/39/40/48/51 straights, 10 intersection.
+Road pieces: 34 then 33 are start/finish (the painted line is the joint between them), 17/18/20/23 curves, 36/39/40/48/51 straights, 10 intersection.
 
 ## Roadmap
 
@@ -95,48 +102,54 @@ Road pieces: 33/34 start/finish, 17/18/20/23 curves, 36/39/40/48/51 straights, 1
 
 Car discovery, auto-connect, per-car colors, a phone controller (throttle, lanes, U-turn, stop), lap counting, the dashboard, the simulator, safety stops, and tests.
 
-### Phase 2: Validate on hardware
+### Phase 2: Validate on hardware ✅
 
-Run `test-drive` on each car and record what the cars actually report: lane offsets and sign, the finish piece id, U-turn behavior, lights, and battery range. Look for unknown message ids with `-v`. Fix the constants, and then mark the "verify" table in the README as confirmed.
+Checked on a real Groundshock, and recorded in [tests/fixtures/](../tests/fixtures/): model ids, the finish piece, lane offsets and their sign, location-id lane calibration, U-turns and the reversed flag, engine lights, wheel distances, and the battery flags. See the table in the README. 0x86 (sent once on connect) is reported by other projects to mean "cycle overtime"; the hub ignores it.
 
 ### Phase 3: Race mode ✅ (in [opendrive/racing.py](../opendrive/racing.py))
 
 - **Grid → countdown → race → results**, run from the dashboard (1/3/5/10 laps). Every car with a driver enters.
-- **Grid**: the hub drives each car slowly to the finish piece in its own lane (U-turning any car that faces backwards) and parks it there. Cars that don't arrive within 30 s don't start.
+- **Grid**: every car starts at the painted line, each in its own lane. The hub drives the cars round slowly. When one is on piece 34, settled in its lane, the hub sends "stop at the next joint" (0x4A), and that joint is the line. A car that isn't ready in time goes round again. Lanes are assigned once the cars have calibrated, in their left-to-right order, so lane changes never cross. A car that reads the start/finish piece backwards is facing the wrong way and gets U-turned. Cars that come off the track, or don't arrive within 75 s, don't start.
 - **Countdown on the cars' own lights**: three red blinks, then green. Throttle before green is a **jump start**: a 2 s penalty and no reaction time.
 - Laps count from the start signal. Live positions come from laps plus piece transitions since the line. Finished cars keep driving (a victory lap), because a car parked on a live track gets hit.
 - The race ends when everyone finishes, or 20 s after the winner. Results show total time, best lap, the fastest lap of the race (⚡) and reaction times.
-- Still to do: confetti, sound, and a lap-validity check (laps currently count in either direction, so a U-turn shuttle across the line could be abused).
+- **Lanes**: the four lane centers are ±22.5 and ±67.5 mm from the road's center, 45 mm apart. A car reads its real lane from the road's codes, and the hub steers it back after two reports in a row outside its lane. Checked with three cars racing two laps: all 211 readings were on the lane center.
 
-### Phase 4: Track map
+### Phase 4: Track map ✅ (in [opendrive/track.py](../opendrive/track.py))
 
-- **Scan lap**: one car drives a slow lap and records the sequence of road pieces. Curve direction comes from the left/right wheel distances in transition messages.
-- The dashboard draws the track and shows live car dots on it.
-- Each car's **progress** (piece index + location within the piece) gives exact running order and gaps. That's the foundation for weapons.
+- **Mapping lap**: **Map track** on the dashboard sends every car on the track round at the same slow speed (lights pulsing cyan), so none is in another's way. The first clean lap by any of them becomes the map. The piece ids give the order; the wheel distances in transition messages give each curve's direction. Geometry is the standard kit's: straights 560 mm (start/finish split 340 + 220), curves 90° with a 280 mm center-line radius.
+- **Pieces laid backwards**: a car reads them backwards (flag 0x40) while driving forwards, and a backwards curve turns the other way. The map records which pieces are flipped, and a car is driving backwards only when the flag disagrees with its piece's orientation. Confirmed with four cars on a 13-piece track with four flipped pieces ([tests/fixtures/big_track/](../tests/fixtures/big_track/)).
+- **Passive learning**: two clean laps in a row by any car (the same piece order, a loop that closes) build or rebuild the map. Saved to `~/.opendrive/track.json`.
+- **Laps start at the painted line**: piece 33 is the first piece of the map and 34 the last.
+- **Changed tracks**: the same unknown piece reported twice within a minute marks the map stale. One-off unknown pieces are misreads (about 1 report in 400) and are ignored. Laps fall back to the simple rule until the track is re-mapped.
+- **Following cars**: each car's tracker steps one piece per transition (backwards when reversed) and is corrected by position reports. Repeated ids (two 18s) are told apart by the piece before. The dashboard draws the track with a live dot per car, slid along between updates at the car's speed.
+- **Lap validity**: a crossing counts only if the car drove at least all but one piece since the line. Tested against a real recording of a U-turn shuttle.
+- **Gaps**: each lap counter records when a car first reached each piece of each lap. The gap to the leader is the difference at the same point.
+- Not yet: the position within a piece comes from speed × time since the transition. Location ids also encode it (straights have 3 rows per lane), which could make battle-mode hit checks more precise.
 
-### Phase 5: Battle mode (the fun part)
+### Phase 5: Battle mode ✅ (in [opendrive/battle.py](../opendrive/battle.py)), not yet played on real cars
 
-Virtual weapons with **physical consequences**: the hub actually slows, shoves or stops the target car.
+Virtual weapons with **physical consequences**: the hub slows the real car. The weapons and their numbers are in the README and in `WEAPONS` / `BattleSettings`.
 
-| Weapon | Energy | Targeting | Effect on the target car |
-|---|---|---|---|
-| **Blaster** (primary) | 15 | Nearest car ahead within ~1.5 pieces, same or adjacent lane | 10 damage. Speed capped at 60% for 0.6 s, engine lights flash |
-| **Tractor beam** (hold) | drains | Car directly ahead | Target slows. You get a draft speed bonus |
-| **Mine** | 35 | Dropped at your piece + lane | First car through it takes 25 damage and spins out (stop, red flash, 1 s) |
-| **EMP** | 60 | Everyone within 1 piece | Throttle dead for 1.5 s |
-| **Shield** | 30 | Self | Absorbs the next hit within 3 s |
-| **Boost** | 25 | Self | Max speed +25% for 2 s |
+- **The engine is pure rules**: 20 times a second the hub's drive loop passes in every car's `Spot` (mm along the lap, lane, direction, speed) and the time. Out come events, `speed_effect(car)` (a multiplier and a cap) and `light(car)`. No car or network code, so the rules are tested on plain numbers.
+- **Effects only change the speed the driver asks for.** The deadman stop, STOP ALL and the phone's throttle still win.
+- **Knocked-out cars crawl** (320 mm/s) instead of stopping, because parked cars get rammed. Cars out of lives drive on without weapons.
+- **Modes**: *Battle race* and *Last car standing* (three lives). A takedown refills the winner's energy instead of giving a time bonus, so the order at the line is the result.
+- Positions within a piece are dead reckoning from the last joint (tens of mm off), so ranges are generous and mines trigger on "passed it in this lane".
+- Left out: a *time trial* mode. Lap records cover it: drive alone and beat the table.
 
-- HP 100, energy 100, regenerating ~15/s. At 0 HP a car is **disabled**: it coasts to a stop, throbs red, and respawns after 4 s.
-- **Power zones** (a liberty): the dashboard lights up a random piece and lane. Drive through it to refill energy, which pulls people into lane battles.
-- Modes: *Battle race* (laps, plus a bonus per takedown), *Last car standing*, *Time trial*.
-- Phone controls grow a **FIRE** button under the left thumb and a weapon selector. Hits trigger screen shake, sound and vibration (Android).
+**Driving assists** ([opendrive/driving.py](../opendrive/driving.py)), always on:
 
-### Phase 6: Feel and polish
+- **Curves**: grip allows a certain speed for each lane's radius. The hub works out the fastest speed from which the car can still brake for every curve ahead, counting 0.12 s of radio delay.
+- **Traffic**: closing in on a slower car in the same lane is limited to 4 mm/s per mm of gap beyond 150 mm.
+- The floor is always `min_speed`, because a slower car can't steer out of the way.
 
-- Sound: engine hum tied to speed, weapon sounds, and announcer callouts through Web Audio on the phones and the dashboard.
-- **Tilt-to-steer** lanes like the original app. iOS motion sensors require HTTPS, so this needs a local certificate (mkcert) or a self-signed one plus a one-time trust step.
-- Add-to-home-screen manifest, persistent player profiles and records, car stats (speed and handling) as handicaps.
+### Phase 6: Feel and polish ✅, not yet tried on real phones
+
+- **Sound**: everything is synthesized with Web Audio ([web/js/sound.js](../web/js/sound.js)): engine hum, weapons, countdown. The dashboard's announcer uses the browser's speech synthesis.
+- **Tilt to steer**: motion sensors need https, so the hub also serves https on port 8443 with its own certificate. The link carries the player id, so the driver keeps their car.
+- **Records and handicaps** in `~/.opendrive/records.json`. Lap records are per track layout, and only laps the map confirms count.
+- **Confetti**, home-screen app manifest and icons.
 
 ### Phase 7: Raspberry Pi hub
 

@@ -87,7 +87,7 @@ class HubSimTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(car.calibrated)
         self.assertEqual(car.lane, 3)
         self.assertGreater(car.offset, 45)  # the right-most painted lane
-        self.assertAlmostEqual(car._x, 54.0, delta=5)  # and physically there
+        self.assertAlmostEqual(car._x, 67.5, delta=5)  # and physically there
         await ws.close()
 
     async def test_silent_phone_stops_car(self):

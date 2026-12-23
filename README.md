@@ -96,18 +96,55 @@ python -m opendrive
 
 To stop every car at once, press **STOP ALL** on the dashboard (or press Esc), or press Ctrl-C in the terminal.
 
+**Going faster:** the **Speed** menu on the dashboard sets the top speed: Chill (700 mm/s), Normal (1000), Fast (1400) or Insane (1800). With a track map, the hub brakes for each curve and eases off behind a slower car in the same lane, so the extra speed is for the straights. Without a map, every car is held to a speed that's safe in curves. To even out a race, give a car a **Power** handicap (70–100%) on its card.
+
+**Slow lane changes:** below about 300 mm/s real cars ignore lane changes, so the hub briefly speeds a slow car up to 450 mm/s to change lanes. If you pick a lane while standing still, the car changes over once it's rolling.
+
 Options: `--max-speed 1200` (mm/s at full throttle, default 1000), `--flip-lanes`, `--port`, `-v` (debug logging, including any car messages the decoder doesn't recognize).
 
-### 7. Race!
+### 7. Map the track
+
+Put the cars on the track and press **Map track** on the dashboard. Every car's lights pulse cyan and they all drive slowly at the same speed, so no car runs into a parked one. As soon as any of them completes a clean lap, they stop and the track appears on the dashboard with a live dot for every car. The cars read the piece ids as they drive, and the left and right wheel distances on each piece show which way each curve turns, the same way the original app's scan lap worked. Pieces laid the other way round are fine: the map notes them. On the 13-piece test track, mapping took about 20 seconds.
+
+You can also skip the button: two clean laps in a row by any car teach the hub the track. The map is saved in `~/.opendrive/track.json` (change it with `--track-file`). If you rebuild the track, the hub notices pieces the map doesn't have, says so, and re-maps after the next two clean laps.
+
+With a map, a lap only counts if the car drove the whole track: U-turning back and forth over the line doesn't count, and the race feed calls it out. Races also show each car's gap to the leader.
+
+### 8. Race!
 
 With everyone holding a car, pick the number of laps on the dashboard and press **Start race**:
 
-1. **Lining up**: the hub drives every car to the start line, each in its own lane. Hands off: throttles are locked.
+1. **Lining up**: the hub drives every car to the painted start/finish line, each in its own lane. The cars go round slowly and brake at the line, so this can take up to a lap or two. Lanes keep the cars' left-to-right order, so nobody cuts across anybody. A car that's off the track sits the race out. Hands off: throttles are locked.
 2. **Countdown**: the cars' engine lights blink **red, red, red**, then turn **green**. Phones and the dashboard count down with them. Touch the throttle before green and you get a **2-second jump-start penalty**.
-3. **Race**: positions, laps and the race clock update live. When you finish, keep driving: it's a victory lap.
+3. **Race**: positions, laps, gaps to the leader and the race clock update live. When you finish, keep driving: it's a victory lap.
 4. **Results**: podium, total times, best laps, the race's fastest lap ⚡ and everyone's reaction time. Press **Race again** or **Free drive**.
 
 **Abort race** or **STOP ALL** stops every car immediately.
+
+### 9. Battle!
+
+Pick a **Mode** next to the lap count (battles need the track map):
+
+- **Battle race**: a normal race, with weapons.
+- **Last car standing**: three lives each, laps don't matter, the last one left wins. Needs two drivers.
+
+| Weapon | Energy | What it does |
+|---|---|---|
+| **FIRE** (hold it) | 12 | Hits the nearest car ahead, in your lane or the next: 10 damage, and it slows down for a moment |
+| 💣 Mine | 35 | Stays on the track in your lane. The first car over it takes 25 damage and spins out. After 3 seconds that can be you |
+| 🧲 Tractor beam (hold it) | 10, then 22 a second | Holds back the car ahead in your lane and speeds you up |
+| ⚡ EMP | 60 | Everyone near you, in front or behind, crawls and can't shoot for 1.5 seconds |
+| 🛡️ Shield | 30 | Takes the next hit within 3 seconds |
+| 🚀 Boost | 25 | 30% faster for 2 seconds (the hub still brakes for curves) |
+
+Hits happen to the real cars: they slow down and their lights flash. At 0 health a car is **knocked out**: it crawls and throbs red for 4 seconds, then returns with full health. Taking someone out refills your energy. Drive through a glowing 🔋 **power zone** on the dashboard's map for energy and health.
+
+### 10. Extras
+
+- **Sound**: tap 🔊 on a phone, or click it on the dashboard (which also has an announcer). Browsers stay silent until you've tapped the page once.
+- **Tilt to steer**: tap **TILT** on the phone and lean to change lanes. Phones only allow this on a secure page, so the first time you're sent to an `https://` address on the hub and have to accept a certificate warning. The hub makes that certificate itself with `openssl`.
+- **Add to Home Screen** makes the controller open full screen, like an app.
+- **Records**: drivers' races, wins and takedowns, and the best laps for each track layout, are kept in `~/.opendrive/records.json`.
 
 ---
 
@@ -119,6 +156,8 @@ These are physical toys, so the hub stops cars on its own when control is lost:
 - When a phone reconnects, its throttle starts at zero, so a car never takes off unexpectedly.
 - A dropped phone keeps its car reserved for 30 s, so a quick reload doesn't lose the seat.
 - Ctrl-C stops and disconnects every car cleanly.
+- If a car loses its connection on the track, everyone is warned and the other cars are moved out of its lane and kept out. Take it off the track, then press **It's off the track** on the dashboard. The lane also opens again when the car reconnects.
+- Weapons never start or fully stop a car: a car only moves while its driver holds the throttle, and a hit car crawls instead of parking in everyone's way.
 
 ## What to verify on real cars
 
@@ -127,16 +166,24 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | Assumption | Status |
 |---|---|
 | Model id is byte 1 of the manufacturer data | ✅ Confirmed (Groundshock = 8) |
-| Road piece **34** is the finish line (followed by 33) | ✅ Confirmed: laps count on a real oval |
+| The painted start/finish line is the joint from piece **34** onto **33** | ✅ Confirmed: laps count there, and cars line up with their noses right on the paint |
+| The car can stop itself at the next joint (0x4A) | ✅ Confirmed on all four cars |
 | Write-without-response supported (low latency) | ✅ Confirmed |
 | Lane changes move the car, and the car reports its new offset | ✅ Confirmed |
 | Car reports low battery / on charger (message 0x3F) | ✅ Decoded and shown in the UI |
-| Location ids encode the physical lane (16 fine lanes, 4 per painted lane) | ✅ Confirmed. Cars are auto-calibrated from it, so they land in the four painted lanes wherever they start |
+| Location ids encode the physical lane (16 fine lanes, 4 per painted lane) | ✅ Confirmed. Cars are auto-calibrated from it, and steered back if they drift out of their lane. Lane centers are 45 mm apart |
+| Slow cars ignore lane changes | ✅ Measured on four cars: none at 265 mm/s, slow at 300–350, about a second from 420 up |
+| A parked car says it's "not on the track" | ✅ Confirmed: until it has driven for about half a second. So the hub only believes it once the car is moving |
+| Safe speed in curves above 1000 mm/s | ❓ Not measured yet: `curve_speed` in [hub.py](opendrive/hub.py) |
+| Tilt steering, sound and home-screen app on real phones | ❓ Not tried yet |
 | Negative offset is "left" | ✅ Confirmed: ◀ moves the car to its own left (`--flip-lanes` exists if a car ever disagrees) |
-| U-turn (0x32) | ✅ Confirmed. Position flag 0x40 is set while driving backwards |
+| U-turn (0x32) | ✅ Confirmed |
+| Position flag 0x40 | ✅ Means "reading this piece backwards": either the piece is laid the other way round, or the car is driving backwards. Only the start/finish piece, or the track map, tells which. Lanes read mirrored on such pieces |
+| Curve location ids | ✅ Decoded: 2 code rows per lane for lanes 0-9, 3 for lanes 10-15, so cars calibrate their lane on curves too |
 | Engine color via lights pattern (0x33) | ✅ Confirmed: the race countdown blinks red, red, red, then green on a real car |
+| Transition message carries each wheel's distance (cm) on the piece just left | ✅ Confirmed: the inside wheel is shorter on curves, so the track maps from one lap of recordings |
 
-**Batteries:** these cells are years old. A car can report "fully charged" and still sag into low battery within a minute of driving, then shut off. The dashboard and phone show **LOW BATTERY** when the car itself raises that flag, and the hub reconnects automatically once the car is charged and woken.
+**Batteries:** worn cells can report "fully charged" and still sag into low battery within a minute of driving, then shut off. (With new cells, all four test cars ran the full battery test without a low flag, staying around 3.9 V.) The dashboard and phone show **LOW BATTERY** when the car itself raises that flag, and the hub reconnects automatically once the car is charged and woken.
 
 To check battery health, put the cars on the track and run:
 
@@ -159,17 +206,23 @@ Every car drives gently in its own lane, and each one stops as soon as it raises
 python -m unittest discover -s tests -t .
 ```
 
-The tests cover protocol encoding and decoding, lap counting, and the full server with simulated cars driven over WebSockets: claiming cars, lap events, lane changes, the deadman stop, and reconnecting.
+The tests cover protocol encoding and decoding, lap counting, track mapping and lap validity (replaying real recordings, including a real U-turn shuttle over the line), and the full server with simulated cars driven over WebSockets: claiming cars, lap events, lane changes, the deadman stop, reconnecting, mapping laps and races.
 
 ```
 opendrive/
   protocol.py   Overdrive BLE messages: encode commands, decode notifications (pure)
   cars.py       Car state + driving API; BleCar = real car over bleak
-  sim.py        SimCar: speaks the same bytes, drives a virtual oval
-  race.py       Lap counting
+  sim.py        SimCar: speaks the same bytes, drives the real test oval
+  track.py      Track map: learn the layout, follow cars on it, check laps
+  race.py       Lap timing
+  racing.py     Race mode: grid, countdown, race, results
+  battle.py     Weapons, health, energy, mines and power zones
+  driving.py    Speed assists: braking for curves and slower cars
+  records.py    Driver profiles, best laps, handicaps
+  certs.py      The homemade https certificate for tilt steering
   hub.py        Cars, players, claims, safety watchdog, state broadcast
   server.py     aiohttp: pages, /ws WebSocket, QR code
-  __main__.py   CLI: serve | scan | test-drive
+  __main__.py   CLI: serve | scan | test-drive | battery-test
 web/
   index.html    phone controller      js/controller.js
   dashboard.html laptop dashboard     js/dashboard.js

@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import protocol
-from .cars import BleCar
+from .cars import BleCar, assign_lanes
 from .hub import PALETTE
 
 POLL_SECONDS = 3.0
@@ -22,12 +22,10 @@ HEALTHY_SECONDS = 120  # a healthy car is rated for ~12 minutes; 2 minutes is a 
 @dataclass
 class Result:
     car: BleCar
-    lane: int
     start_mv: int | None = None
     readings: list[tuple[float, int]] = field(default_factory=list)
     low_at: float | None = None
     dropped_at: float | None = None
-    lane_sent: bool = False
 
     @property
     def done(self) -> bool:
@@ -84,11 +82,11 @@ async def run(speed: int = 400, max_seconds: float = HEALTHY_SECONDS, scan_secon
         car = BleCar(device, model, PALETTE[i % len(PALETTE)], on_event)
         if any(c.name == car.name for c in cars):
             car.name = f"{car.name} #{i + 1}"
-        results[car.id] = Result(car, lane=i % 4)
+        results[car.id] = Result(car)
         try:
             await car.connect()
             cars.append(car)
-            print(f"Connected {car.name} (lane {i % 4 + 1})")
+            print(f"Connected {car.name}")
         except Exception as e:
             print(f"Could not connect {car.name}: {e}")
             del results[car.id]
@@ -101,11 +99,13 @@ async def run(speed: int = 400, max_seconds: float = HEALTHY_SECONDS, scan_secon
             if not results[car.id].done:  # already low at rest: don't drive it
                 car.set_speed(speed, 800)
         last_poll = -POLL_SECONDS
+        lanes_sent = False
         while elapsed() < max_seconds and not all(r.done for r in results.values()):
-            for r in results.values():
-                if not r.lane_sent and r.car.connected and r.car.calibrated:
-                    r.lane_sent = True
-                    await r.car.go_to_lane(r.lane)
+            driving = [r.car for r in results.values() if r.car.connected and not r.done]
+            if not lanes_sent and (all(c.calibrated for c in driving) or elapsed() > 3):
+                lanes_sent = True
+                for car_id, lane in assign_lanes(driving).items():
+                    await results[car_id].car.go_to_lane(lane)
             if elapsed() - last_poll >= POLL_SECONDS:
                 last_poll = elapsed()
                 for car in cars:

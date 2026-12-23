@@ -12,9 +12,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+from pathlib import Path
 
 from . import protocol
 from .hub import Settings
+
+DEFAULT_TRACK_FILE = Path.home() / ".opendrive" / "track.json"
 
 
 async def scan(seconds: float) -> list:
@@ -80,9 +83,14 @@ def main() -> None:
     serve = sub.add_parser("serve", help="run the hub web server (default)")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument("--https-port", type=int, default=8443,
+                       help="also serve https here, which phones need for tilt steering (0 = off)")
     serve.add_argument("--sim", type=int, default=0, metavar="N", help="use N simulated cars instead of Bluetooth")
     serve.add_argument("--max-speed", type=int, default=Settings.max_speed, help="mm/s at full throttle")
     serve.add_argument("--flip-lanes", action="store_true", help="swap lane left/right if they feel reversed")
+    serve.add_argument("--track-file", type=Path, default=None,
+                       help=f"where the learned track map is kept (default {DEFAULT_TRACK_FILE}; "
+                            "not saved with --sim unless given)")
 
     scan_p = sub.add_parser("scan", help="list nearby cars")
     scan_p.add_argument("--seconds", type=float, default=6)
@@ -114,12 +122,16 @@ def main() -> None:
     else:
         from .server import run
 
+        sim = getattr(args, "sim", 0)
+        track_file = getattr(args, "track_file", None) or (None if sim else DEFAULT_TRACK_FILE)
         settings = Settings(
-            sim_cars=getattr(args, "sim", 0),
+            sim_cars=sim,
+            track_file=track_file,
+            records_file=track_file.with_name("records.json") if track_file else None,
             max_speed=getattr(args, "max_speed", Settings.max_speed),
             flip_lanes=getattr(args, "flip_lanes", False),
         )
-        run(settings, getattr(args, "host", "0.0.0.0"), getattr(args, "port", 8080))
+        run(settings, getattr(args, "host", "0.0.0.0"), getattr(args, "port", 8080), getattr(args, "https_port", 8443))
 
 
 if __name__ == "__main__":

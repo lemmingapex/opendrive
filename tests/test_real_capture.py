@@ -60,7 +60,13 @@ class RealCaptureTests(unittest.TestCase):
         ]
         for (piece, location), lane in observed:
             self.assertEqual(protocol.fine_lane_from_location(piece, location), lane, (piece, location))
-        self.assertIsNone(protocol.fine_lane_from_location(18, 12))  # curves: unreliable
+        # Curves: 2 rows per lane for lanes 0-9, 3 for the longer outer lanes.
+        self.assertEqual(protocol.fine_lane_from_location(18, 12), 6)
+        self.assertEqual(protocol.fine_lane_from_location(17, 22), 10)
+        self.assertEqual(protocol.fine_lane_from_location(18, 34), 14)
+        self.assertIsNone(protocol.fine_lane_from_location(99, 12))  # unknown piece
+        # Read backwards, the lanes are mirrored.
+        self.assertEqual(protocol.fine_lane_from_location(51, 18, reading_backwards=True), 9)
         self.assertEqual(protocol.fine_lane_offset(0), -67.5)
         self.assertEqual(protocol.fine_lane_offset(4), -31.5)
         self.assertEqual(protocol.fine_lane_offset(15), 67.5)
@@ -79,14 +85,34 @@ class RealCaptureTests(unittest.TestCase):
         for i in range(4):
             self.assertTrue({lane // 4 for lane in lanes_by_phase[f"lane{i}"]} == {i}, (i, lanes_by_phase[f"lane{i}"]))
 
-    def test_reversed_flag_is_set_only_while_driving_backwards(self):
+    def test_on_a_track_laid_all_one_way_the_flag_means_driving_backwards(self):
         by_phase = {}
         for _, phase, raw in load(LANES_FIXTURE):
             msg = protocol.decode(raw)
             if msg["type"] == "position":
-                by_phase.setdefault(phase, set()).add(bool(msg["flags"] & protocol.PARSEFLAG_REVERSED))
+                by_phase.setdefault(phase, set()).add(bool(msg["flags"] & protocol.PARSEFLAG_REVERSE_PARSING))
         self.assertEqual(by_phase.pop("uturn"), {True})
         self.assertTrue(all(flags == {False} for flags in by_phase.values()), by_phase)
+
+
+class BigTrackTests(unittest.TestCase):
+    """Four cars at once on a 13-piece track with 4 pieces laid backwards."""
+
+    LANES = {"groundshock": 13, "guardian": 6, "nuke": 0, "skull": 7}
+
+    def test_each_car_reads_one_lane_everywhere_including_flipped_pieces_and_curves(self):
+        for name, lane in self.LANES.items():
+            seen, flagged_pieces = set(), set()
+            for _, phase, raw in load(FIXTURES / "big_track" / f"{name}.txt"):
+                msg = protocol.decode(raw)
+                if msg["type"] == "position" and phase == "drive":
+                    backwards = bool(msg["flags"] & protocol.PARSEFLAG_REVERSE_PARSING)
+                    seen.add(protocol.fine_lane_from_location(msg["piece"], msg["location"], backwards))
+                    if backwards:
+                        flagged_pieces.add(msg["piece"])
+            self.assertEqual(seen, {lane}, name)
+            # Every car drove forwards, yet reads these pieces backwards: they're laid that way.
+            self.assertEqual(flagged_pieces, {48, 39, 23, 51}, name)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OpenDrive · Dashboard</title>
+  <link rel="icon" href="/static/icons/icon-192.png">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body class="dashboard">
@@ -12,6 +13,13 @@
     <div class="dash-actions">
       <span id="dash-conn" class="badge off">offline</span>
       <div class="race-controls">
+        <label id="race-mode-box">Mode
+          <select id="race-mode">
+            <option value="race">Race</option>
+            <option value="battle">Battle race</option>
+            <option value="last">Last car standing</option>
+          </select>
+        </label>
         <label id="race-laps-box">Laps
           <select id="race-laps">
             <option>1</option><option selected>3</option><option>5</option><option>10</option>
@@ -22,6 +30,15 @@
         <button id="race-free" hidden>Free drive</button>
         <button id="race-abort" hidden>Abort race</button>
       </div>
+      <label class="pick-speed">Speed
+        <select id="speed-level">
+          <option value="chill">Chill</option>
+          <option value="normal">Normal</option>
+          <option value="fast">Fast</option>
+          <option value="insane">Insane</option>
+        </select>
+      </label>
+      <button id="sound" aria-label="Sound">🔇</button>
       <button id="scan">Scan for cars</button>
       <button id="reset">Reset laps</button>
       <button id="stop-all" class="danger">STOP ALL</button>
@@ -32,8 +49,22 @@
     <b id="race-clock"></b>
   </div>
 
+  <div id="obstacles" class="obstacles" hidden></div>
+
   <main class="dash-main">
     <section class="standings">
+      <section class="track-panel">
+        <div class="track-head">
+          <h3>Track</h3>
+          <span id="track-summary" class="track-summary"></span>
+          <button id="map-track">Map track</button>
+        </div>
+        <svg id="track-svg" class="track-svg" hidden xmlns="http://www.w3.org/2000/svg"></svg>
+        <p id="track-empty" class="track-empty">
+          No map yet. Put a charged car on the track and press <b>Map track</b>: it drives one slow lap and
+          draws the track here. Two clean laps by anyone teach it too.
+        </p>
+      </section>
       <div id="cards" class="cards"></div>
       <div id="empty" class="empty" hidden>
         <h2>No cars yet</h2>
@@ -45,6 +76,10 @@
         <img src="/qr.svg" alt="QR code to join">
         <p>Scan to join<br><b id="join-url"></b></p>
       </div>
+      <section id="records" hidden>
+        <h3>Best laps on this track</h3>
+        <ol id="record-table" class="record-table"></ol>
+      </section>
       <h3>Race feed</h3>
       <ol id="feed" class="feed"></ol>
     </aside>

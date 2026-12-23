@@ -43,6 +43,7 @@ class Msg(IntEnum):
     SET_OFFSET_FROM_ROAD_CENTER = 0x2C
     TURN = 0x32
     LIGHTS_PATTERN = 0x33
+    STOP_ON_TRANSITION = 0x4A  # the car brakes itself at the next joint between pieces
     SDK_MODE = 0x90
     # car -> hub
     PING_RESPONSE = 0x17
@@ -58,7 +59,9 @@ class Msg(IntEnum):
     SPEED_ACK = 0x36  # echoes speed:u16, accel:u16 after SET_SPEED
     STATUS = 0x3F  # on_track, on_charger, low_battery, full_battery (u8 each)
     LANE_CHANGE_RESULT = 0x41  # offset:f32 twice, then speed etc.
-    LANE_CHANGE_ACK = 0x4D  # sent right after CHANGE_LANE
+    # Jolt sensor: contact with another car, but also the car's own lane
+    # changes and hard stops. Two cars reporting it together have touched.
+    JOLT = 0x4D
 
 
 # Lights (drive-sdk LIGHT_* channels and EFFECT_* values).
@@ -87,23 +90,33 @@ TURN_TRIGGER_IMMEDIATE = 0
 
 # Road piece IDs reported in POSITION_UPDATE (Overdrive starter kits).
 # Curves and straights come in several IDs; only start/finish matter for laps.
-PIECE_START = 33
-PIECE_FINISH = 34
+# The painted start/finish line is the joint between them: a car driving
+# forwards rolls over 34, crosses the line, then rolls over 33.
+PIECE_START = 33  # just after the line
+PIECE_FINISH = 34  # the run-up to the line
 PIECE_CURVES = {17, 18, 20, 23, 24, 27}
 PIECE_STRAIGHTS = {36, 39, 40, 48, 51}
 PIECE_INTERSECTION = 10
+
+# Curves whose location ids are decoded (see fine_lane_from_location).
+CURVES_WITH_KNOWN_LOCATIONS = {17, 18, 20, 23}
 
 # The track prints 16 "fine lanes" 9 mm apart; each painted lane spans 4.
 FINE_LANES = 16
 FINE_LANE_MM = 9.0
 
 
-def fine_lane_from_location(piece: int, location: int) -> int | None:
-    """Physical fine lane (0 = far left ... 15 = far right) from a position report.
+def fine_lane_from_location(piece: int, location: int, reading_backwards: bool = False) -> int | None:
+    """Fine lane (0 = far left ... 15 = far right, as the car sees it) from a position report.
 
-    The location id encodes where the car is across the track. Derived from
-    real captures: straights have 3 code rows per fine lane, the finish piece
-    2, the start piece 1. Curves don't map cleanly, so they return None.
+    The location id encodes where the car is across the piece, in the
+    piece's own orientation. Derived from real captures: straights have 3
+    code rows per fine lane, the finish piece 2, the start piece 1. Curves
+    have 2 rows for lanes 0-9 and 3 for the longer outer lanes 10-15.
+
+    A car reading a piece backwards (flag 0x40: the piece is laid against
+    the direction of travel, or the car is driving backwards) sees the
+    lanes mirrored, so the lane is flipped into the car's own left/right.
     """
     if piece in PIECE_STRAIGHTS:
         lane = location // 3
@@ -111,9 +124,30 @@ def fine_lane_from_location(piece: int, location: int) -> int | None:
         lane = location // 2
     elif piece == PIECE_START:
         lane = location
+    elif piece in CURVES_WITH_KNOWN_LOCATIONS:
+        lane = location // 2 if location < 20 else 10 + (location - 20) // 3
     else:
         return None
-    return lane if 0 <= lane < FINE_LANES else None
+    if not 0 <= lane < FINE_LANES:
+        return None
+    return FINE_LANES - 1 - lane if reading_backwards else lane
+
+
+def encode_location(piece: int, lane: int, fraction: float) -> int:
+    """Location id for a fine lane (piece orientation) and how far along the piece (0..1).
+
+    The inverse of fine_lane_from_location, for the simulator.
+    """
+    def rows(n: int, base: int) -> int:
+        return base + min(n - 1, int(fraction * n))
+
+    if piece == PIECE_START:
+        return lane
+    if piece == PIECE_FINISH:
+        return rows(2, lane * 2)
+    if piece in PIECE_CURVES:
+        return rows(2, lane * 2) if lane < 10 else rows(3, 20 + (lane - 10) * 3)
+    return rows(3, lane * 3)
 
 
 def fine_lane_offset(lane: int) -> float:
@@ -212,6 +246,11 @@ def u_turn() -> bytes:
     return _msg(Msg.TURN, bytes([TURN_UTURN, TURN_TRIGGER_IMMEDIATE]))
 
 
+def stop_on_transition() -> bytes:
+    """Brake at the next joint between pieces, timed by the car itself (no radio delay)."""
+    return _msg(Msg.STOP_ON_TRANSITION)
+
+
 def ping() -> bytes:
     return _msg(Msg.PING_REQUEST)
 
@@ -263,11 +302,13 @@ def engine_color(color: str, effect: Effect = Effect.STEADY, cycles_per_10_sec: 
 # Decoding (car -> hub)
 # --------------------------------------------------------------------------
 
-# parsing_flags bits in POSITION_UPDATE. On real Overdrive cars 0x40 is set
-# exactly while the car drives backwards around the track (after a U-turn);
-# see tests/fixtures/groundshock_lanes_uturn.txt.
+# parsing_flags bits in POSITION_UPDATE. 0x40 is set while the car reads the
+# piece's codes backwards: the piece is laid against the direction of travel
+# (tests/fixtures/big_track/), or the car drives backwards round a track
+# whose pieces all face the same way (tests/fixtures/groundshock_lanes_uturn.txt).
+# Which of the two it is needs the track map: see track.py.
 PARSEFLAG_NUM_BITS = 0x0F
-PARSEFLAG_REVERSED = 0x40
+PARSEFLAG_REVERSE_PARSING = 0x40
 
 
 def decode(data: bytes) -> dict:
@@ -328,8 +369,8 @@ def decode(data: bytes) -> dict:
         if msg_id == Msg.SPEED_ACK:
             speed, accel = struct.unpack_from("<HH", p)
             return {"type": "speed_ack", "speed": speed, "accel": accel}
-        if msg_id == Msg.LANE_CHANGE_ACK:
-            return {"type": "lane_ack"}
+        if msg_id == Msg.JOLT:
+            return {"type": "jolt"}
     except struct.error:
         pass
     return {"type": "unknown", "id": msg_id, "raw": p.hex()}
@@ -351,8 +392,11 @@ def encode_position_update(location: int, piece: int, offset: float, speed: int,
     return _msg(Msg.POSITION_UPDATE, struct.pack("<BBfHBBBHH", location, piece, offset, speed, flags, 0, 0, 0, speed))
 
 
-def encode_transition_update(offset: float, piece_idx: int = 0, prev_idx: int = 0) -> bytes:
-    return _msg(Msg.TRANSITION_UPDATE, struct.pack("<BBfBBHbBBBBB", piece_idx, prev_idx, offset, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+def encode_transition_update(offset: float, piece_idx: int = 0, prev_idx: int = 0,
+                             left_wheel_cm: int = 0, right_wheel_cm: int = 0) -> bytes:
+    """Wheel distances (cm) are how far each wheel went on the piece just left."""
+    left, right = (max(0, min(255, round(v))) for v in (left_wheel_cm, right_wheel_cm))
+    return _msg(Msg.TRANSITION_UPDATE, struct.pack("<BBfBBHbBBBBB", piece_idx, prev_idx, offset, 0, 0, 0, 0, 0, 0, 0, left, right))
 
 
 def encode_battery_response(mv: int) -> bytes:

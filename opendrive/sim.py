@@ -8,6 +8,7 @@ whole stack above the transport is exercised.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import struct
 import time
@@ -15,20 +16,20 @@ import time
 from . import protocol
 from .cars import Car
 from .protocol import Msg
+from .track import CURVE_RADIUS_MM, piece_length
 
-# A small oval: (road piece id, length in mm). Finish (34) + start (33) form
-# the start/finish straight; curves are 90 degrees each.
-SIM_TRACK = [
-    (34, 340), (33, 220), (36, 560),
-    (18, 360), (18, 360),
-    (39, 560), (40, 560), (36, 560),
-    (17, 360), (17, 360),
-    (40, 560),
-]
+# The real test oval, driven counter-clockwise: (road piece id, turn, laid
+# backwards). Finish (34) + start (33) form the start/finish straight; curves
+# turn left 90 degrees. The far straight is laid the other way round, as
+# pieces often are, so cars read it backwards (flag 0x40) while going forwards.
+SIM_LAYOUT = [(33, 0, False), (23, -1, False), (18, -1, False), (51, 0, True), (18, -1, False), (17, -1, False), (34, 0, False)]
+SIM_TRACK = [(pid, piece_length(pid, turn)) for pid, turn, _ in SIM_LAYOUT]
+WHEEL_TRACK_MM = 50  # distance between a car's left and right wheels
 
 TICK = 0.05
 POSITION_EVERY = 0.2  # seconds between position reports while moving
 CURVE_SAFE_SPEED = 1150  # above this, a curve may throw the car off the track
+LANE_CHANGE_STALL_SPEED = 280  # real cars ignore lane changes below about this
 
 
 class SimCar(Car):
@@ -50,6 +51,7 @@ class SimCar(Car):
         self._x_target = self._x
         self._bias = 0.0
         self._x_speed = 600
+        self._stop_at_joint = False
         self._mv = 4150 - 40 * index
         self._off_track_until = 0.0
         self._last_report = 0.0
@@ -72,18 +74,23 @@ class SimCar(Car):
             speed, accel, _ = struct.unpack("<hhB", p)
             self._v_target, self._sim_accel = max(0, speed), max(100, accel)
         elif msg_id == Msg.CHANGE_LANE:
+            if self._v < LANE_CHANGE_STALL_SPEED:
+                return
             h_speed, _, offset, _, _ = struct.unpack("<HHfBB", p)
             edge = protocol.fine_lane_offset(protocol.FINE_LANES - 1)
-            self._x_target = max(-edge, min(edge, offset - self._bias))
+            # Offsets are in the car's own left/right; _x is the track's.
+            self._x_target = max(-edge, min(edge, (offset - self._bias) * self._dir))
             self._x_speed = max(100, h_speed)
         elif msg_id == Msg.SET_OFFSET_FROM_ROAD_CENTER:
             (believed,) = struct.unpack("<f", p)
-            self._bias = believed - self._x
+            self._bias = believed - self._x * self._dir
         elif msg_id == Msg.TURN:
             self._dir = -self._dir
             self._dist = SIM_TRACK[self._piece_idx][1] - self._dist
+        elif msg_id == Msg.STOP_ON_TRANSITION:
+            self._stop_at_joint = True
         elif msg_id == Msg.BATTERY_LEVEL_REQUEST:
-            self._reply(protocol.encode_battery_response(self._mv))
+            self._reply(protocol.encode_battery_response(int(self._mv)))
         elif msg_id == Msg.VERSION_REQUEST:
             self._reply(protocol.encode_version_response(0x2676))
 
@@ -92,12 +99,31 @@ class SimCar(Car):
 
     def _report_position(self) -> None:
         piece, length = SIM_TRACK[self._piece_idx]
+        flipped = SIM_LAYOUT[self._piece_idx][2]
+        # _x is across the track as seen driving forwards round the lap. The
+        # codes are printed in the piece's own orientation.
         fine = max(0, min(protocol.FINE_LANES - 1, round(self._x / protocol.FINE_LANE_MM + 7.5)))
-        rows = 1 if piece == protocol.PIECE_START else 2 if piece in (protocol.PIECE_FINISH, *protocol.PIECE_CURVES) else 3
-        location = fine * rows + min(rows - 1, int(self._dist / length * rows))
-        flags = protocol.PARSEFLAG_REVERSED if self._dir < 0 else 0
-        self._reply(protocol.encode_position_update(location, piece, self._x + self._bias, int(self._v), flags))
+        if flipped:
+            fine = protocol.FINE_LANES - 1 - fine
+        read_backwards = (self._dir < 0) != flipped
+        fraction = self._dist / length
+        location = protocol.encode_location(piece, fine, 1 - fraction if read_backwards else fraction)
+        flags = protocol.PARSEFLAG_REVERSE_PARSING if read_backwards else 0
+        self._reply(protocol.encode_position_update(location, piece, self._x * self._dir + self._bias, int(self._v), flags))
         self._last_report = time.monotonic()
+
+    def _wheel_cm(self, idx: int) -> tuple[float, float]:
+        """How far each wheel travelled on piece `idx`, like a real car reports."""
+        _, turn, _ = SIM_LAYOUT[idx % len(SIM_LAYOUT)]
+        length = SIM_TRACK[idx % len(SIM_TRACK)][1]
+        if not turn:
+            return length / 10, length / 10
+        radius = CURVE_RADIUS_MM - turn * self._x  # moving outwards widens the turn
+        turn *= self._dir  # a left curve driven backwards turns right
+        quarter = math.pi / 2
+        left = (radius + turn * WHEEL_TRACK_MM / 2) * quarter / 10
+        right = (radius - turn * WHEEL_TRACK_MM / 2) * quarter / 10
+        return left, right
 
     async def _run(self) -> None:
         last = time.monotonic()
@@ -127,6 +153,11 @@ class SimCar(Car):
                 self._piece_idx = (self._piece_idx + self._dir) % len(SIM_TRACK)
                 piece_changed = True
 
+            if piece_changed and self._stop_at_joint:
+                self._stop_at_joint = False
+                self._v = self._v_target = 0
+                self._dist = min(self._dist, 10.0)
+
             piece = SIM_TRACK[self._piece_idx][0]
             if piece_changed and piece in protocol.PIECE_CURVES and self._v > CURVE_SAFE_SPEED and random.random() < 0.5:
                 self._v = 0
@@ -134,6 +165,7 @@ class SimCar(Car):
                 self._reply(protocol.encode_delocalized())
                 continue
             if piece_changed:
-                self._reply(protocol.encode_transition_update(self._x + self._bias))
+                left, right = self._wheel_cm(self._piece_idx - self._dir)
+                self._reply(protocol.encode_transition_update(self._x * self._dir + self._bias, left_wheel_cm=left, right_wheel_cm=right))
             if piece_changed or now - self._last_report >= POSITION_EVERY:
                 self._report_position()

@@ -10,22 +10,31 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import protocol
-from .cars import BleCar, Car
+from .cars import LANE_OFFSETS, BleCar, Car, assign_lanes, nearest_lane
+from .driving import Spot, curve_limit, curve_speed, track_lane, traffic_limit
+from .protocol import Effect
 from .race import LapCounter
-from .racing import COUNTDOWN, GRID, Race, RaceSettings
+from .racing import COUNTDOWN, GRID, LAST, MODES, RACE, RACING, RESULTS, Race, RaceSettings
+from .records import HANDICAPS, Records, track_key
+from .track import CarTracker, TrackMap, load_map, map_from_laps, save_map
 
 log = logging.getLogger(__name__)
 
 # Distinct, saturated colors: shown in the UI and on the car's engine LEDs.
 PALETTE = ["#ff2d55", "#0a84ff", "#30d158", "#ffd60a", "#bf5af2", "#ff9f0a", "#64d2ff", "#ffffff"]
 
+# Top speeds to choose from on the dashboard, mm/s on the straights. Curves have their own limit.
+SPEED_LEVELS = {"chill": 700, "normal": 1000, "fast": 1400, "insane": 1800}
+
 
 @dataclass
 class Settings:
     max_speed: int = 1000  # mm/s at full throttle
-    min_speed: int = 250  # mm/s at the bottom of the slider (below this cars stall)
+    min_speed: int = 300  # mm/s at the bottom of the slider (at 265 real cars ignore lane changes)
+    curve_speed: int = 1000  # mm/s that's safe in the middle of a curve; the hub brakes for curves on a mapped track
     accel: int = 1200  # mm/s^2 when speeding up
     brake: int = 2500  # mm/s^2 when slowing down
     lane_h_speed: int = 600
@@ -36,6 +45,16 @@ class Settings:
     scan_seconds: float = 5.0
     sim_cars: int = 0
     race: RaceSettings = field(default_factory=RaceSettings)
+    records_file: Path | None = None  # drivers, best laps and handicaps
+    track_file: Path | None = None  # where the learned track map is kept between runs
+    map_speed: int = 400  # mm/s for the mapping lap
+    map_timeout: float = 60.0  # long enough to reach the line and drive a lap of a big track
+    mismatches_before_stale: int = 2  # times one unknown piece is reported before the map is distrusted...
+    mismatch_window: float = 60.0  # ...within this long. Cars misread about 1 code in 400, as a random piece
+
+
+class MappingFailed(Exception):
+    pass
 
 
 @dataclass
@@ -47,6 +66,7 @@ class Player:
     throttle: float = 0.0
     last_input: float = 0.0
     disconnected_at: float | None = None
+    guest: bool = False  # test drivers: keep them out of the records
     ignore_input_until: float = 0.0  # after a forced stop, drop in-flight throttle
 
 
@@ -55,16 +75,29 @@ class Hub:
         self.settings = settings
         self.cars: dict[str, Car] = {}
         self.laps: dict[str, LapCounter] = {}
+        self.trackers: dict[str, CarTracker] = {}
+        self.track: TrackMap | None = load_map(settings.track_file)
+        self.track_version = 1 if self.track else 0
+        self._track_snapshot = self.track.snapshot() if self.track else None
+        self.mapping: dict | None = None  # the mapping lap in progress
+        self._map_task: asyncio.Task | None = None
+        self._mismatches: dict[int, list[float]] = {}  # unknown piece -> when it was reported
+        self.records = Records(settings.records_file)
+        self.obstacles: dict[str, dict] = {}  # cars that lost their connection on the track: car id -> {car, lane}
+        self.spots: dict[str, Spot] = {}  # where every located car is, updated 20x a second
+        self._lights: dict[str, tuple | None] = {}  # what the battle last put on each car's lights
         self.players: dict[str, Player] = {}
         self.clients: set = set()
         self.scanning = False
         self.join_url = ""
+        self.secure_url: str | None = None  # the same page over https, for tilt steering
         self._dirty = True
         self._events: list[dict] = []
         self._warned_low: set[str] = set()
         self._tasks: list[asyncio.Task] = []
         self.race = Race(self._emit, settings.race)
         self.race.on_phase = self._on_race_phase
+        self.race.blocked_lanes = self.blocked_lanes
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -72,6 +105,7 @@ class Hub:
         self._tasks = [
             asyncio.create_task(self._broadcast_loop(), name="broadcast"),
             asyncio.create_task(self._watchdog_loop(), name="watchdog"),
+            asyncio.create_task(self._drive_loop(), name="drive"),
         ]
         if self.settings.sim_cars:
             await self._add_sim_cars(self.settings.sim_cars)
@@ -80,6 +114,7 @@ class Hub:
 
     async def stop(self) -> None:
         self.race.abort()
+        await self._cancel_mapping()
         for task in self._tasks:
             task.cancel()
         cars = list(self.cars.values())
@@ -100,6 +135,7 @@ class Hub:
         car.lane_h_accel = self.settings.lane_h_accel
         self.cars[car.id] = car
         self.laps[car.id] = LapCounter()
+        self.trackers[car.id] = CarTracker(self.track)
         self._dirty = True
         log.info("Found %s (%s)", car.name, car.id)
 
@@ -170,16 +206,19 @@ class Hub:
 
     def _on_car_event(self, car: Car, msg: dict) -> None:
         kind = msg["type"]
-        if kind == "position":
+        tracker = self.trackers.get(car.id)
+        if kind == "position" and tracker:
             now = time.monotonic()
             self.race.on_position(car, msg["piece"], now)
-            lap = self.laps[car.id].update(msg["piece"], now)
-            # Racers get lap events from the race itself.
-            if lap and lap["kind"] == "lap" and not (self.race.active and self.race.is_entrant(car.id)):
-                driver = self._driver_of(car.id)
-                self._emit({**lap, "carId": car.id, "car": car.name, "driver": driver.name if driver else None})
-        elif kind == "transition":
-            self.race.on_transition(car, time.monotonic())
+            self._on_track_events(car, tracker.on_position(msg["piece"], car.reading_backwards, now), now)
+        elif kind == "transition" and tracker:
+            now = time.monotonic()
+            events = tracker.on_transition(now, msg.get("left_wheel_cm"), msg.get("right_wheel_cm"))
+            self._on_track_events(car, events, now)
+            self.race.on_joint(car, now)
+            self._learn_track(car, tracker)
+        elif kind == "uturn" and tracker:
+            tracker.on_uturn()
         elif kind == "delocalized":
             self._emit({"kind": "offtrack", "carId": car.id, "car": car.name})
         elif kind == "vehicle_status" and msg["low_battery"] and car.id not in self._warned_low:
@@ -189,14 +228,96 @@ class Hub:
         elif kind == "vehicle_status" and not msg["low_battery"]:
             self._warned_low.discard(car.id)
         elif kind == "status" and msg["status"] == "disconnected" and car.want_connected:
-            self.info(f"{car.name} lost connection, retrying...")
+            self._on_car_lost(car)
+        elif kind == "status" and msg["status"] == "connected":
+            self.obstacles.pop(car.id, None)
         self._dirty = True
+
+    def _on_track_events(self, car: Car, events: list[dict], now: float) -> None:
+        for ev in events:
+            if ev["kind"] == "step":
+                self.laps[car.id].on_transition(now, ev["delta"])
+                self.race.on_transition(car, now, ev["delta"])
+            elif ev["kind"] == "line":
+                if self._mapping_car(car.id):
+                    continue  # the mapping lap isn't anyone's lap
+                if ev["valid"] is False:
+                    driver = self._driver_of(car.id)
+                    self._emit({"kind": "badlap", "carId": car.id, "car": car.name, "driver": driver.name if driver else None})
+                    continue
+                lap = self.laps[car.id].crossed(ev["at"], ev["after"])
+                race_lap = self.race.on_line(car, ev["at"], ev["after"])
+                driver = self._driver_of(car.id)
+                racing = self.race.active and self.race.is_entrant(car.id)
+                counted = race_lap if racing else lap if lap and lap["kind"] == "lap" else None
+                if counted and driver and not driver.guest and ev["valid"]:
+                    self._record_lap(car, driver, counted["time"])
+                # Racers get lap events from the race itself.
+                if counted and not racing:
+                    self._emit({**lap, "carId": car.id, "car": car.name, "driver": driver.name if driver else None})
+            elif ev["kind"] == "mismatch":
+                self._on_map_mismatch(car, ev["piece"])
 
     def _driver_of(self, car_id: str) -> Player | None:
         return next((p for p in self.players.values() if p.car_id == car_id), None)
 
+    def _record_lap(self, car: Car, driver: Player, seconds: float) -> None:
+        level = self.records.lap(driver.id, driver.name, car.name, track_key(self.track), seconds)
+        if level:
+            self._emit({"kind": "record", "level": level, "carId": car.id, "car": car.name, "driver": driver.name, "time": seconds})
+
+    # -- cars that drop out ------------------------------------------------------
+
+    def _on_car_lost(self, car: Car) -> None:
+        """Its connection dropped. If it was on the track, it's now an obstacle."""
+        if car.lane is None or car.on_charger:  # picked up, on its charger, or never driven
+            self.info(f"{car.name} lost connection, retrying...")
+            return
+        lane = track_lane(car.lane, self.trackers[car.id].backwards)
+        self.obstacles[car.id] = {"carId": car.id, "car": car.name, "lane": lane}
+        self._emit({"kind": "lost", "carId": car.id, "car": car.name, "lane": lane + 1})
+        log.warning("%s lost its connection in lane %d", car.name, lane + 1)
+        for other in self.cars.values():
+            if other.connected and other.lane is not None and self._own_blocked(other) & {other.lane}:
+                to = self._free_lane_near(other)
+                if to is not None:
+                    asyncio.create_task(self._go_to_lane(other, to))
+
+    def blocked_lanes(self) -> set[int]:
+        """Lanes with a dead car in them, as seen by a car driving forwards."""
+        return {o["lane"] for o in self.obstacles.values()}
+
+    def _own_blocked(self, car: Car) -> set[int]:
+        """The same lanes, numbered the way this car sees them."""
+        return {track_lane(lane, self.trackers[car.id].backwards) for lane in self.blocked_lanes()}
+
+    def _free_lane_near(self, car: Car) -> int | None:
+        blocked, backwards = self._own_blocked(car), self.trackers[car.id].backwards
+        taken = [track_lane(o.lane, self.trackers[o.id].backwards) for o in self.cars.values()
+                 if o is not car and o.connected and o.lane is not None]
+        free = [n for n in range(len(LANE_OFFSETS)) if n not in blocked]
+        return min(free, key=lambda n: (abs(n - car.lane), taken.count(track_lane(n, backwards))), default=None)
+
+    async def _go_to_lane(self, car: Car, lane: int) -> None:
+        try:
+            await car.go_to_lane(lane)
+        except Exception as e:
+            log.debug("%s: lane change failed: %s", car.name, e)
+
+    async def _change_lane(self, player: Player, car: Car, direction: int) -> None:
+        """One lane over, hopping across a lane that's blocked by a dead car."""
+        blocked = self._own_blocked(car)
+        lane = (car.lane if car.lane is not None else nearest_lane(car.offset or 0.0)) + direction
+        while lane in blocked:
+            lane += direction
+        if blocked and not 0 <= lane < len(LANE_OFFSETS):
+            await player.client.send({"type": "error", "message": "That lane is blocked by a stuck car"})
+            return
+        await car.go_to_lane(lane)
+
     async def stop_all(self) -> None:
         self.race.abort()
+        await self._cancel_mapping()
         for car in self.cars.values():
             if car.connected:
                 car.set_speed(0, self.settings.brake)
@@ -221,9 +342,14 @@ class Hub:
         if player and player.client is client:
             player.client = None
             player.disconnected_at = time.monotonic()
-            self._stop_player_car(player)
+            if not self._hub_is_driving(player.car_id):  # lining up goes on: the phone may be back by the start
+                self._stop_player_car(player)
             log.info("%s disconnected", player.name)
             self._dirty = True
+
+    def _hub_is_driving(self, car_id: str | None) -> bool:
+        return bool(car_id) and (self._mapping_car(car_id) or (
+            self.race.phase == GRID and self.race.locked(car_id, time.monotonic())))
 
     def _stop_player_car(self, player: Player) -> None:
         player.throttle = 0.0
@@ -236,13 +362,85 @@ class Hub:
         if not car or not car.connected:
             return
         s = self.settings
+        speed = self._allowed_speed(player, car)
+        if speed and car.target_speed and abs(speed - car.target_speed) < 12:
+            return  # not worth a radio message
+        if speed != car.target_speed:
+            accel = s.accel * max(1.0, s.max_speed / 1000)
+            car.set_speed(speed, round(accel) if speed > car.target_speed else s.brake)
+
+    def _allowed_speed(self, player: Player, car: Car) -> int:
+        """What the driver asks for, minus what the battle, the next curve and traffic take away."""
+        s = self.settings
         t = max(0.0, min(1.0, player.throttle))
-        speed = 0 if t < 0.02 else round(s.min_speed + t * (s.max_speed - s.min_speed))
-        car.set_speed(speed, s.accel if speed >= car.target_speed else s.brake)
+        if t < 0.02:
+            return 0
+        top = max(s.min_speed, s.max_speed * self.records.handicaps.get(car.id, 100) / 100)
+        speed = s.min_speed + t * (top - s.min_speed)
+        if self.race.battle and self.race.phase == RACING:
+            factor, cap = self.race.battle.speed_effect(car.id, time.monotonic())
+            speed = min(speed * factor, cap if cap is not None else speed * factor)
+        spot = self.spots.get(car.id)
+        if spot is None:  # no map, or lost: any curve could be next
+            limit = curve_speed(1, len(LANE_OFFSETS) - 1, s.curve_speed)
+        else:
+            others = [o for cid, o in self.spots.items() if cid != car.id]
+            limit = min(curve_limit(self.track, spot, s.curve_speed, s.brake * 0.7),
+                        traffic_limit(spot, others, self.track.lap_mm))
+        # Never below the crawl speed: a slower car can't steer out of the way.
+        return round(max(s.min_speed, min(speed, limit)))
+
+    def _update_spots(self, now: float) -> None:
+        self.spots = {}
+        for car in self.cars.values():
+            tracker = self.trackers[car.id]
+            speed = car.speed if car.target_speed else 0
+            mm = tracker.mm(now, speed)
+            if mm is None or not car.connected or car.off_track:
+                continue
+            lane = car.lane if car.lane is not None else nearest_lane(car.offset or 0.0)
+            self.spots[car.id] = Spot(mm, track_lane(lane, tracker.backwards), not tracker.backwards, speed)
+
+    async def _drive_loop(self) -> None:
+        """20x a second: follow the cars, run the battle, and keep every speed right."""
+        while True:
+            await asyncio.sleep(0.05)
+            try:
+                now = time.monotonic()
+                self._update_spots(now)
+                battle = self.race.battle if self.race.phase == RACING else None
+                if battle and self.spots and self.track:
+                    battle.tick(now, self.spots, self.track.lap_mm)
+                    self._battle_lights(battle, now)
+                    self._dirty = True
+                elif not battle:
+                    self._lights.clear()
+                for player in self.players.values():
+                    if (player.client and player.car_id and player.throttle > 0 and now >= player.ignore_input_until
+                            and not self._mapping_car(player.car_id) and not self.race.locked(player.car_id, now)):
+                        self._apply_throttle(player)
+            except Exception:
+                log.exception("Drive loop error")
+
+    def _battle_lights(self, battle, now: float) -> None:
+        if self.race.go_at is None or now - self.race.go_at < 1.6:
+            return  # still showing green
+        for car_id in battle.fighters:
+            car, want = self.cars.get(car_id), battle.light(car_id, now)
+            if car and car.connected and want != self._lights.get(car_id):
+                self._lights[car_id] = want
+                asyncio.create_task(self._set_lights(car, *(want or (car.color,))))
+
+    async def _set_lights(self, car: Car, color: str, effect: Effect = Effect.STEADY, cycles: int = 0) -> None:
+        try:
+            await car.set_color(color, effect, cycles)
+        except Exception as e:
+            log.debug("%s: lights failed: %s", car.name, e)
 
     async def _tell_player(self, player: Player, **extra) -> None:
         if player.client:
-            await player.client.send({"type": "you", "playerId": player.id, "name": player.name, "carId": player.car_id, **extra})
+            await player.client.send({"type": "you", "playerId": player.id, "name": player.name, "carId": player.car_id,
+                                      "profile": self.records.profile(player.id, track_key(self.track)), **extra})
 
     async def handle(self, client, msg: dict) -> None:
         """Dispatch one message from a phone or the dashboard."""
@@ -252,7 +450,7 @@ class Hub:
             return
 
         if kind == "raceStart":
-            await self.start_race(msg.get("laps", 3))
+            await self.start_race(msg.get("laps", 3), str(msg.get("mode", RACE)))
             return
         if kind == "raceAbort":
             if self.race.active:
@@ -261,6 +459,28 @@ class Hub:
             return
         if kind == "raceEnd":
             self.race.end()
+            return
+
+        if kind == "mapTrack":
+            await self.map_track()
+            return
+
+        if kind == "speedLevel":
+            level = SPEED_LEVELS.get(str(msg.get("level")))
+            if level and level != self.settings.max_speed:
+                self.settings.max_speed = level
+                self.info(f"Top speed: {msg['level']} ({level} mm/s)")
+            return
+        if kind == "handicap":
+            car, percent = self.cars.get(str(msg.get("carId"))), msg.get("percent")
+            if car and percent in HANDICAPS:
+                self.records.set_handicap(car.id, percent)
+                self.info(f"{car.name}: {percent}% of full speed")
+            return
+        if kind == "clearObstacle":
+            gone = self.obstacles.pop(str(msg.get("carId")), None)
+            if gone:
+                self.info(f"Lane {gone['lane'] + 1} is clear again")
             return
 
         if kind in ("scan", "stopAll", "resetLaps"):
@@ -281,6 +501,10 @@ class Hub:
             return
         now = time.monotonic()
 
+        if kind == "fire":
+            if player.car_id and self.race.battle and self.race.phase == RACING and not self.race.locked(player.car_id, now):
+                self.race.battle.action(player.car_id, str(msg.get("weapon")), now, msg.get("on", True) is not False)
+            return
         if kind == "input":
             player.last_input = now
             if now < player.ignore_input_until:
@@ -290,6 +514,8 @@ class Hub:
             except (TypeError, ValueError):
                 throttle = 0.0
             player.throttle = throttle if 0.0 <= throttle <= 1.0 else 0.0  # also rejects NaN
+            if player.car_id and self._mapping_car(player.car_id):
+                return  # the hub is driving this car round the mapping lap
             if player.car_id and not self.race.allow_throttle(player.car_id, player.throttle, now):
                 return  # the race controls this car right now (grid, countdown, penalty)
             self._apply_throttle(player)
@@ -307,10 +533,12 @@ class Hub:
         car = self.cars.get(player.car_id or "")
         if car is None or not car.connected:
             return
+        if self._mapping_car(car.id) and kind in ("lane", "uturn"):
+            return
         try:
             if kind == "lane":
                 direction = 1 if msg.get("dir", 1) > 0 else -1
-                await car.change_lane(-direction if self.settings.flip_lanes else direction)
+                await self._change_lane(player, car, -direction if self.settings.flip_lanes else direction)
             elif kind == "uturn":
                 await car.u_turn()
             elif kind == "identify":
@@ -332,6 +560,7 @@ class Hub:
         elif player.client is not None and player.client is not client:
             await player.client.send({"type": "error", "message": "Opened on another device"})
         player.name = name
+        player.guest = bool(msg.get("guest"))
         player.client = client
         player.disconnected_at = None
         player.throttle = 0.0
@@ -364,14 +593,22 @@ class Hub:
 
     # -- race mode -------------------------------------------------------------
 
-    async def start_race(self, laps) -> None:
+    async def start_race(self, laps, mode: str = RACE) -> None:
         if self.race.active:
             self.info("A race is already running")
+            return
+        if self.mapping:
+            self.info("Wait for the track map to finish before racing")
             return
         try:
             laps = max(1, min(50, int(laps)))
         except (TypeError, ValueError):
             laps = 3
+        if mode not in MODES:
+            mode = RACE
+        if mode != RACE and (self.track is None or self.track.stale):
+            self.info("Battles need the track map: press Map track first")
+            return
         entrants = []
         for player in self.players.values():
             car = self.cars.get(player.car_id or "")
@@ -380,17 +617,177 @@ class Hub:
         if not entrants:
             self.info("To race, at least one player needs to pick a connected car")
             return
-        self.race.start(entrants, laps)
-        self.info(f"Race: {laps} lap{'s' if laps != 1 else ''}, {len(entrants)} car{'s' if len(entrants) != 1 else ''}. Lining up!")
+        if mode == LAST and len(entrants) < 2:
+            self.info("Last car standing needs at least two drivers")
+            return
+        self.race.start(entrants, laps, mode)
+        length = "" if mode == LAST else f"{laps} lap{'s' if laps != 1 else ''}, "
+        self.info(f"{MODES[mode]}: {length}{len(entrants)} car{'s' if len(entrants) != 1 else ''}. Lining up!")
 
     async def _on_race_phase(self, phase: str) -> None:
         """Grid and countdown: zero every racer's throttle on their phone."""
+        if phase == RACING:
+            for car_id in self.race.entries:
+                if car_id in self.trackers:
+                    self.trackers[car_id].mark_start()  # a full lap from the grid counts
+            return
+        if phase == RESULTS:
+            await self._record_results()
+            return
         reasons = {GRID: "Race! Your car is driving to the grid", COUNTDOWN: "Countdown! Hands off the throttle"}
         if phase not in reasons:
             return
         for player in list(self.players.values()):
             if player.car_id and self.race.is_entrant(player.car_id):
                 await self._force_stop(player, reasons[phase])
+
+    async def _record_results(self) -> None:
+        rows = [r for r in self.race.results if r["status"] != "dns"]
+        for r in rows:
+            player = self._driver_of(r["carId"])
+            if player and not player.guest:
+                self.records.race(player.id, player.name, r["place"] == 1 and len(rows) > 1, r["takedowns"] or 0)
+                await self._tell_player(player)
+
+    # -- track map -------------------------------------------------------------
+
+    def _mapping_car(self, car_id: str) -> bool:
+        return bool(self.mapping and car_id in self.mapping["carIds"])
+
+    def _mapping_cars(self) -> list[Car]:
+        return [c for c in self.cars.values() if c.connected and not c.delocalized and not c.low_battery and not c.on_charger]
+
+    async def map_track(self) -> None:
+        if self.mapping:
+            self.info("Already mapping the track")
+            return
+        if self.race.active:
+            self.info("Can't map the track during a race")
+            return
+        cars = self._mapping_cars()
+        if not cars:
+            self.info("To map the track, put a connected, charged car on it")
+            return
+        names = [c.name for c in cars]
+        self.mapping = {"carIds": [c.id for c in cars],
+                        "cars": names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]}
+        self._dirty = True
+        self._map_task = asyncio.create_task(self._map_run(cars), name="map-track")
+
+    async def _cancel_mapping(self) -> None:
+        task = self._map_task
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.info("Track mapping stopped")
+
+    async def _map_run(self, cars: list[Car]) -> None:
+        """Drive every car slowly round until one has done a clean lap, line to line.
+
+        All of them move, at the same gentle speed, because a car parked
+        anywhere on the track would be in the way of a single mapping car.
+        The first clean lap, from whichever car, becomes the map.
+        """
+        s = self.settings
+        for car in cars:
+            self.trackers[car.id].recorder.clear()
+            driver = self._driver_of(car.id)
+            if driver:
+                await self._force_stop(driver, "Mapping the track: the hub is driving your car for a lap")
+        self.info(f"Mapping the track: {self.mapping['cars']} will drive a slow lap")
+        driving = list(cars)
+        last_uturn = {car.id: 0.0 for car in cars}
+        try:
+            await asyncio.gather(*(car.set_color("#00ffff", Effect.THROB, 25) for car in cars), return_exceptions=True)
+            for car in cars:
+                car.set_speed(s.map_speed, 800)
+            started = time.monotonic()
+            deadline = started + s.map_timeout
+            lanes_sent = False
+            while True:
+                await asyncio.sleep(0.1)
+                now = time.monotonic()
+                if not lanes_sent and (all(c.calibrated for c in driving) or now - started > 3):
+                    lanes_sent = True  # a lane each, so they don't bump
+                    lanes = assign_lanes(driving)
+                    await asyncio.gather(*(c.go_to_lane(lanes[c.id]) for c in driving), return_exceptions=True)
+                for car in list(driving):
+                    if not car.connected or car.off_track:
+                        driving.remove(car)
+                        if car.connected:
+                            car.set_speed(0, s.brake)
+                        self.info(f"{car.name} {'came off the track' if car.connected else 'disconnected'} while mapping")
+                        continue
+                    # Only the start/finish piece says which way is forwards: other
+                    # pieces may be laid backwards (and an old map may be out of date).
+                    on_start = car.piece in (protocol.PIECE_START, protocol.PIECE_FINISH)
+                    if on_start and car.reading_backwards and now - last_uturn[car.id] > 3:
+                        last_uturn[car.id] = now
+                        await car.u_turn()
+                    laps = self.trackers[car.id].recorder.clean_laps()
+                    if laps:
+                        self._install_map(map_from_laps(laps[-1:]), f"mapped by {car.name}")
+                        return
+                if not driving:
+                    raise MappingFailed("no car is still driving")
+                if now > deadline:
+                    seen = {seg.piece for c in cars for seg in self.trackers[c.id].recorder.segments}
+                    seen |= {c.piece for c in cars}
+                    if seen == {None}:
+                        raise MappingFailed("no car reported a road piece: are they on the track?")
+                    if protocol.PIECE_FINISH not in seen:
+                        raise MappingFailed("never found the start/finish piece")
+                    raise MappingFailed("couldn't drive one clean lap")
+        except MappingFailed as e:
+            self.info(f"Track mapping failed: {e}")
+        finally:
+            for car in cars:
+                if car.connected:
+                    car.set_speed(0, s.brake)
+                    asyncio.create_task(car.set_color(car.color))
+            self.mapping = None
+            self._dirty = True
+
+    def _learn_track(self, car: Car, tracker: CarTracker) -> None:
+        """Passive mapping: two clean laps in a row by any car can (re)build the map."""
+        if self.mapping or self.race.active:
+            return
+        laps = tracker.recorder.clean_laps()
+        if len(laps) < 2:
+            return
+        candidate = map_from_laps(laps[-2:])
+        if candidate is None or not candidate.closed:
+            return
+        if self.track is not None and not self.track.stale and candidate.signature() == self.track.signature():
+            return
+        changed = self.track is not None and candidate.signature() != self.track.signature()
+        self._install_map(candidate, f"{'changed: re-mapped' if changed else 'learned'} from {car.name}'s laps")
+
+    def _install_map(self, track: TrackMap | None, how: str) -> None:
+        if track is None:
+            self.info("Track mapping failed: the laps didn't agree")
+            return
+        self.track = track
+        self.track_version += 1
+        self._track_snapshot = track.snapshot()
+        self._mismatches.clear()
+        for tracker in self.trackers.values():
+            tracker.set_map(track)
+        save_map(track, self.settings.track_file)
+        self.info(f"Track {how}: {track.describe()}")
+
+    def _on_map_mismatch(self, car: Car, piece: int) -> None:
+        if self.track is None or self.track.stale:
+            return
+        now = time.monotonic()
+        recent = [t for t in self._mismatches.get(piece, []) if now - t < self.settings.mismatch_window] + [now]
+        self._mismatches[piece] = recent
+        if len(recent) < self.settings.mismatches_before_stale:
+            return
+        self.track.stale = True
+        self._track_snapshot = {**self._track_snapshot, "stale": True}
+        self.info(f"{car.name} is on a piece the map doesn't have ({piece}). Track changed? "
+                  "Press Map track, or just drive two clean laps")
 
     # -- broadcasting ----------------------------------------------------------
 
@@ -404,25 +801,39 @@ class Hub:
 
     def snapshot(self) -> dict:
         cars = []
+        now = time.monotonic()
         for car in self.cars.values():
             laps = self.laps[car.id]
             driver = self._driver_of(car.id)
             cars.append({
                 **car.snapshot(),
+                "track": self.trackers[car.id].progress(now, car.speed if car.target_speed else 0),
+                "reversed": self.trackers[car.id].backwards,
                 "driver": driver.name if driver else None,
                 "driverOnline": bool(driver and driver.client),
                 "laps": laps.laps,
                 "lastLap": laps.last_lap,
                 "bestLap": laps.best_lap,
+                "handicap": self.records.handicaps.get(car.id, 100),
             })
+        key = track_key(self.track)
         return {
             "type": "state",
             "cars": cars,
             "scanning": self.scanning,
             "sim": bool(self.settings.sim_cars),
             "joinUrl": self.join_url,
+            "secureUrl": self.secure_url,
             "maxSpeed": self.settings.max_speed,
-            "race": self.race.snapshot(time.monotonic()),
+            "speedLevel": next((k for k, v in SPEED_LEVELS.items() if v == self.settings.max_speed), None),
+            "obstacles": list(self.obstacles.values()),
+            "records": {"track": self.records.tracks.get(key) if key else None, "table": self.records.table(key)},
+            "race": self.race.snapshot(now),
+            "track": {
+                "version": self.track_version,
+                "map": self._track_snapshot,
+                "mapping": self.mapping,
+            },
         }
 
     async def _broadcast(self, message: dict) -> None:

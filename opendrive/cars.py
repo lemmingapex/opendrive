@@ -8,6 +8,7 @@ only implement the transport: `_open`, `_close` and `send`.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from typing import Callable
@@ -17,22 +18,51 @@ from .protocol import Effect
 
 log = logging.getLogger(__name__)
 
-# Lateral offsets (mm from road center) of the four painted lanes. The track
-# encodes 16 fine lanes 9 mm apart (-67.5 ... +67.5), 4 per painted lane;
-# these are the centers of each group of 4.
-LANE_OFFSETS = (-54.0, -18.0, 18.0, 54.0)
+# Lateral offsets (mm from road center) of the four lanes, 45 mm apart: fine
+# lanes 0, 5, 10 and 15 of the 16 the track encodes. (Anki's own tools use
+# +-68 and +-23.) Closer together than this, cars side by side touch.
+LANE_OFFSETS = (-67.5, -22.5, 22.5, 67.5)
 
 SPEED_COMMAND_INTERVAL = 0.04  # max ~25 speed commands/sec per car
 LANE_RESYNC_SECONDS = 1.5  # after this, trust the car's reported offset again
 KEEPALIVE_SECONDS = 20  # battery poll doubles as a link check
-CALIBRATION_TOLERANCE_MM = 12.0  # re-tell the car its offset if it drifts this far
+CALIBRATION_TOLERANCE_MM = 7.0  # re-tell the car its offset if it's off by about a fine lane
 CALIBRATION_INTERVAL = 2.0
+LANE_TOLERANCE_MM = 6.0  # one fine lane (9 mm) off the lane's center is out of lane
+LANE_HOLD_READS = 2  # consecutive out-of-lane reports before steering back
+LANE_HOLD_SPEED = 200  # mm/s sideways: gentle, so corrections don't upset the car
+LANE_HOLD_ACCEL = 1500
+# Measured on four real cars: at 265 mm/s lane changes are ignored, at 300-350
+# they're slow and imprecise, from 420 they take about a second. So a slower
+# car is briefly sped up to change lanes.
+LANE_CHANGE_MIN_SPEED = 450
+LANE_CHANGE_BOOST_SECONDS = 1.2
+OFF_TRACK_GRACE = 2.5  # a parked car says "not on track" until it has driven for about half a second
 
 EventCallback = Callable[["Car", dict], None]
 
 
 def nearest_lane(offset: float) -> int:
     return min(range(len(LANE_OFFSETS)), key=lambda i: abs(LANE_OFFSETS[i] - offset))
+
+
+def assign_lanes(cars: list["Car"], blocked: set[int] = frozenset()) -> dict[str, int]:
+    """A lane for each car, keeping their left-to-right order across the track.
+
+    Lane changes then never cross another car's path. With fewer cars than
+    lanes, pick the lanes that need the least moving. `blocked` lanes (a dead
+    car is standing there) are only used if there's no other way.
+    """
+    order = sorted(cars, key=lambda c: c.offset or 0.0)
+    n = len(LANE_OFFSETS)
+    if len(order) > n:
+        return {c.id: i * n // len(order) for i, c in enumerate(order)}
+    free = [lane for lane in range(n) if lane not in blocked]
+    if len(free) < len(order):
+        free = list(range(n))
+    best = min(itertools.combinations(free, len(order)),
+               key=lambda lanes: sum(abs(LANE_OFFSETS[lane] - (c.offset or 0.0)) for lane, c in zip(lanes, order)))
+    return {c.id: lane for c, lane in zip(order, best)}
 
 
 class Car:
@@ -60,9 +90,16 @@ class Car:
         self.delocalized = False
         self.low_battery = False  # the car's own flag: more reliable than voltage
         self.on_charger = False
+        self.on_track = True  # until the car says otherwise (status message 0x3F)
 
-        self.lane: int | None = None
+        self.lane: int | None = None  # the lane it's meant to be in; it steers back if it drifts
+        self.true_offset: float | None = None  # last offset read from the track itself
+        self._out_of_lane_reads = 0
         self.target_speed = 0
+        self.driving_since: float | None = None  # when it last set off (None = stopped)
+        self._lane_boost_until = 0.0  # sped up for a lane change until then
+        self._lane_cmd = 0  # counts lane commands, so a delayed one can tell it's outdated
+        self._lane_pending = False  # a lane was picked while standing still
         self.calibrated = False
         self._last_calibration_at = 0.0
         self._accel = 1500
@@ -104,7 +141,8 @@ class Car:
             await self._safe_close()
             raise
         self.target_speed = 0
-        self.lane = None
+        self.driving_since = None
+        self._forget_lane()
         self.calibrated = False
         self._tasks = [
             asyncio.create_task(self._speed_pump(), name=f"speed-{self.id}"),
@@ -150,7 +188,11 @@ class Car:
 
     def set_speed(self, speed_mm_s: int, accel_mm_s2: int | None = None) -> None:
         """Non-blocking: the latest value wins and is sent by the speed pump."""
-        self.target_speed = int(speed_mm_s)
+        was, self.target_speed = self.target_speed, int(speed_mm_s)
+        if not self.target_speed:
+            self.driving_since = None
+        elif not was:
+            self.driving_since = time.monotonic()
         if accel_mm_s2:
             self._accel = int(accel_mm_s2)
         self._speed_wake.set()
@@ -160,14 +202,37 @@ class Car:
         while True:
             await self._speed_wake.wait()
             self._speed_wake.clear()
-            want = (self.target_speed, self._accel)
+            want = (self._speed_now(), self._accel)
             if want != sent:
                 try:
                     await self.send(protocol.set_speed(*want))
                     sent = want
+                    if want[0] and self._lane_pending:
+                        await self.go_to_lane(self.lane)  # picked while it stood still
                 except Exception as e:
                     log.warning("%s: speed command failed: %s", self.name, e)
             await asyncio.sleep(SPEED_COMMAND_INTERVAL)
+
+    def _speed_now(self) -> int:
+        if self.target_speed and time.monotonic() < self._lane_boost_until:
+            return max(self.target_speed, LANE_CHANGE_MIN_SPEED)
+        return self.target_speed
+
+    def _end_lane_boost(self) -> None:
+        if self._lane_boost_until:
+            self._lane_boost_until = 0.0
+            self._speed_wake.set()
+
+    @property
+    def _rolling(self) -> bool:
+        """Moving long enough for its reported speed to mean something."""
+        return self.driving_since is not None and time.monotonic() - self.driving_since > 0.5
+
+    @property
+    def off_track(self) -> bool:
+        """It's really off the track, not just parked (see OFF_TRACK_GRACE)."""
+        return self.delocalized or (not self.on_track and self.driving_since is not None
+                                    and time.monotonic() - self.driving_since > OFF_TRACK_GRACE)
 
     async def change_lane(self, direction: int) -> int:
         """Move one lane left (-1) or right (+1). Returns the target lane index."""
@@ -178,16 +243,63 @@ class Car:
         """Drive to one of the four painted lanes (0 = left ... 3 = right)."""
         target = max(0, min(len(LANE_OFFSETS) - 1, lane))
         self.lane = target
-        self._last_lane_cmd_at = time.monotonic()
-        await self.send(protocol.change_lane(LANE_OFFSETS[target], self.lane_h_speed, self.lane_h_accel))
+        self._out_of_lane_reads = 0
+        now = time.monotonic()
+        self._last_lane_cmd_at = now
+        self._lane_cmd += 1
+        if not self.target_speed:
+            self._lane_pending = True  # standing still: it can only turn once it's rolling
+        elif self.target_speed < LANE_CHANGE_MIN_SPEED or not self._rolling:
+            self._lane_pending = False
+            asyncio.create_task(self._boosted_lane_change(target, self._lane_cmd))
+        else:
+            await self.send(protocol.change_lane(LANE_OFFSETS[target], self.lane_h_speed, self.lane_h_accel))
         return target
 
+    async def _boosted_lane_change(self, lane: int, cmd: int) -> None:
+        """Speed up, change lanes, then go back to the speed the driver asked for."""
+        speed_now = self.speed if self._rolling else 0
+        self._lane_boost_until = time.monotonic() + LANE_CHANGE_BOOST_SECONDS
+        self._speed_wake.set()
+        self._last_lane_cmd_at = time.monotonic()
+        await asyncio.sleep(max(0.0, LANE_CHANGE_MIN_SPEED - speed_now) / max(500, self._accel) + 0.05)
+        if cmd == self._lane_cmd and self.target_speed:
+            await self._send_quietly(protocol.change_lane(LANE_OFFSETS[lane], self.lane_h_speed, self.lane_h_accel))
+        await asyncio.sleep(max(0.0, self._lane_boost_until - time.monotonic()))
+        if cmd == self._lane_cmd:
+            self._end_lane_boost()
+
     @property
-    def reversed(self) -> bool:
-        return bool(self.flags & protocol.PARSEFLAG_REVERSED)
+    def reading_backwards(self) -> bool:
+        """The car reads its current piece backwards (flag 0x40).
+
+        That's a piece laid the other way round, or the car driving
+        backwards: not the same thing. CarTracker tells them apart.
+        """
+        return bool(self.flags & protocol.PARSEFLAG_REVERSE_PARSING)
 
     async def u_turn(self) -> None:
+        self._forget_lane()  # left and right just swapped
+        self._last_lane_cmd_at = time.monotonic()  # let the turn finish before reading lanes again
         await self.send(protocol.u_turn())
+        self.on_event(self, {"type": "uturn"})
+
+    async def stop_at_next_joint(self) -> None:
+        """Brake at the next joint between pieces, timed by the car's own firmware."""
+        await self.send(protocol.stop_on_transition())
+
+    @property
+    def in_lane(self) -> bool:
+        """The track's last code says the car is in the lane it's meant to be in."""
+        return (self.lane is not None and self.true_offset is not None
+                and abs(self.true_offset - LANE_OFFSETS[self.lane]) <= LANE_TOLERANCE_MM)
+
+    def _forget_lane(self) -> None:
+        self.lane = None
+        self.true_offset = None
+        self._out_of_lane_reads = 0
+        self._lane_pending = False
+        self._lane_cmd += 1
 
     async def set_color(self, color: str, effect: Effect = Effect.STEADY, cycles_per_10_sec: int = 0) -> None:
         await self.send(protocol.engine_color(color, effect, cycles_per_10_sec))
@@ -222,18 +334,25 @@ class Car:
             self.speed = msg["speed"]
             self.flags = msg["flags"]
             self.delocalized = False
-            if time.monotonic() - self._last_lane_cmd_at > LANE_RESYNC_SECONDS:
-                self._calibrate(msg["piece"], msg["location"])
-                self.lane = nearest_lane(self.offset)
+            fine = protocol.fine_lane_from_location(msg["piece"], msg["location"], self.reading_backwards)
+            if fine is not None:
+                self.true_offset = protocol.fine_lane_offset(fine)
+                if time.monotonic() - self._last_lane_cmd_at > LANE_RESYNC_SECONDS and self.connected:
+                    self._hold_lane()
         elif kind in ("transition", "offset", "lane_result"):
             self.offset = msg["offset"]
             self.delocalized = False
         elif kind == "vehicle_status":
             self.low_battery = msg["low_battery"]
             self.on_charger = msg["on_charger"]
+            self.on_track = msg["on_track"]
+            if not self.on_track:  # picked up: it may be put down anywhere
+                self._forget_lane()
+                self.calibrated = False
         elif kind == "delocalized":
             self.delocalized = True
             self.speed = 0
+            self._forget_lane()
         elif kind == "battery":
             self.battery_mv = msg["mv"]
         elif kind == "version":
@@ -242,32 +361,43 @@ class Car:
             log.debug("%s: unknown message %s", self.name, msg)
         self.on_event(self, msg)
 
-    def _calibrate(self, piece: int, location: int) -> None:
-        """Correct the car's idea of its lateral offset from what the track says.
+    def _hold_lane(self) -> None:
+        """Keep the car's idea of its offset true, and the car in its lane.
 
         The car only knows its offset relative to what we last told it, but
-        the location id tells us the true fine lane. Lane changes are
-        absolute offsets, so a wrong belief puts the car in the wrong lane.
+        the track's codes give the true one, to the nearest 9 mm. Correcting
+        the car's belief doesn't move it, so if it's out of its lane it's
+        also steered back. A car without a lane yet takes the nearest one.
         """
-        fine = protocol.fine_lane_from_location(piece, location)
-        if fine is None or not self.connected:
-            return
-        true_offset = protocol.fine_lane_offset(fine)
-        now = time.monotonic()
-        if self.calibrated and (
-            abs(true_offset - (self.offset or 0.0)) <= CALIBRATION_TOLERANCE_MM
-            or now - self._last_calibration_at < CALIBRATION_INTERVAL
-        ):
-            return
-        log.info("%s: calibrating offset %.1f -> %.1f mm (fine lane %d)", self.name, self.offset or 0.0, true_offset, fine)
-        self.calibrated = True
-        self._last_calibration_at = now
-        self.offset = true_offset
-        asyncio.create_task(self._send_quietly(protocol.set_offset_from_road_center(true_offset)))
+        true, now = self.true_offset, time.monotonic()
+        if self.lane is None:
+            self.lane = nearest_lane(true)
+        self._out_of_lane_reads = 0 if self.in_lane else self._out_of_lane_reads + 1
+        commands = []
+        if not self.calibrated or (abs(true - (self.offset or 0.0)) > CALIBRATION_TOLERANCE_MM
+                                   and now - self._last_calibration_at >= CALIBRATION_INTERVAL):
+            log.info("%s: calibrating offset %.1f -> %.1f mm", self.name, self.offset or 0.0, true)
+            commands.append(protocol.set_offset_from_road_center(true))
+        if self._out_of_lane_reads >= LANE_HOLD_READS:
+            log.info("%s: at %.1f mm, steering back to lane %d", self.name, true, self.lane + 1)
+            commands = [protocol.set_offset_from_road_center(true)]
+            self._out_of_lane_reads = 0
+            self._last_lane_cmd_at = now
+            if 0 < self.target_speed < LANE_CHANGE_MIN_SPEED or not self._rolling:  # too slow to steer: speed up first
+                self._lane_cmd += 1
+                asyncio.create_task(self._boosted_lane_change(self.lane, self._lane_cmd))
+            else:
+                commands.append(protocol.change_lane(LANE_OFFSETS[self.lane], LANE_HOLD_SPEED, LANE_HOLD_ACCEL))
+        if commands:
+            self.calibrated = True
+            self._last_calibration_at = now
+            self.offset = true
+            asyncio.create_task(self._send_quietly(*commands))
 
-    async def _send_quietly(self, data: bytes) -> None:
+    async def _send_quietly(self, *commands: bytes) -> None:
         try:
-            await self.send(data)
+            for data in commands:
+                await self.send(data)
         except Exception as e:
             log.debug("%s: send failed: %s", self.name, e)
 
@@ -283,6 +413,8 @@ class Car:
             "batteryMv": self.battery_mv,
             "lowBattery": self.low_battery,
             "onCharger": self.on_charger,
+            "onTrack": self.on_track,
+            "offTrack": self.off_track,
             "version": self.version,
             # Stopped cars stop reporting, so a stale speed would linger.
             "speed": self.speed if self.target_speed else 0,
@@ -293,7 +425,7 @@ class Car:
             "location": self.location,
             "flags": self.flags,
             "calibrated": self.calibrated,
-            "reversed": self.reversed,
+            "readingBackwards": self.reading_backwards,
             "delocalized": self.delocalized,
         }
 
