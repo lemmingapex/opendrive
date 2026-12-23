@@ -127,7 +127,7 @@ Checked on a real Groundshock, and recorded in [tests/fixtures/](../tests/fixtur
 - **Gaps**: each lap counter records when a car first reached each piece of each lap. The gap to the leader is the difference at the same point.
 - Not yet: the position within a piece comes from speed × time since the transition. Location ids also encode it (straights have 3 rows per lane), which could make battle-mode hit checks more precise.
 
-### Phase 5: Battle mode ✅ (in [opendrive/battle.py](../opendrive/battle.py)), not yet played on real cars
+### Phase 5: Battle mode ✅ (in [opendrive/battle.py](../opendrive/battle.py))
 
 Virtual weapons with **physical consequences**: the hub slows the real car. The weapons and their numbers are in the README and in `WEAPONS` / `BattleSettings`.
 
@@ -136,6 +136,7 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 - **Knocked-out cars crawl** (320 mm/s) instead of stopping, because parked cars get rammed. Cars out of lives drive on without weapons.
 - **Modes**: *Battle race* and *Last car standing* (three lives). A takedown refills the winner's energy instead of giving a time bonus, so the order at the line is the result.
 - Positions within a piece are dead reckoning from the last joint (tens of mm off), so ranges are generous and mines trigger on "passed it in this lane".
+- Checked with four real cars in a 3-lap battle race: hits and knockouts slowed the cars as intended, and all four finished. *Last car standing* has only been played in the simulator.
 - Left out: a *time trial* mode. Lap records cover it: drive alone and beat the table.
 
 **Driving assists** ([opendrive/driving.py](../opendrive/driving.py)), always on:

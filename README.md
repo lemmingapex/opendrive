@@ -174,7 +174,8 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | Location ids encode the physical lane (16 fine lanes, 4 per painted lane) | ✅ Confirmed. Cars are auto-calibrated from it, and steered back if they drift out of their lane. Lane centers are 45 mm apart |
 | Slow cars ignore lane changes | ✅ Measured on four cars: none at 265 mm/s, slow at 300–350, about a second from 420 up |
 | A parked car says it's "not on the track" | ✅ Confirmed: until it has driven for about half a second. So the hub only believes it once the car is moving |
-| Safe speed in curves above 1000 mm/s | ❓ Not measured yet: `curve_speed` in [hub.py](opendrive/hub.py) |
+| Speed level Fast, braking for curves at `curve_speed` 1000 | ✅ Four cars raced two laps on a 15-piece track and none came off, with up to about 1480 mm/s on straights. Insane isn't tried yet |
+| Track codes in curves at speed | ✅ Above about 950 mm/s cars stop reporting codes in curves. The hub follows them by the joints between pieces |
 | Tilt steering, sound and home-screen app on real phones | ❓ Not tried yet |
 | Negative offset is "left" | ✅ Confirmed: ◀ moves the car to its own left (`--flip-lanes` exists if a car ever disagrees) |
 | U-turn (0x32) | ✅ Confirmed |
