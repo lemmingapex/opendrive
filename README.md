@@ -2,10 +2,10 @@
 
 Local multiplayer racing for **Anki Overdrive** cars, years after the official app went dark.
 
-A laptop (later a Raspberry Pi) acts as the hub. It talks to the cars over Bluetooth and serves a web page over Wi-Fi. Friends open that page in the phone browser they already have, pick a car, and drive. The laptop screen is the shared race dashboard: standings, lap times, lane positions, a race feed, and a QR code so people can join.
+A laptop acts as the hub. It talks to the cars over Bluetooth and serves a web page over Wi-Fi. Friends open that page in the phone browser they already have, pick a car, and drive. The laptop screen is the shared race dashboard: standings, lap times, lane positions, a race feed, and a QR code so people can join.
 
 ```
- phones (Safari / Chrome)          laptop / Pi hub                    cars
+ phones (Safari / Chrome)          laptop hub                         cars
 ┌──────────────┐  WebSocket   ┌──────────────────────┐   Bluetooth LE  ┌─────┐
 │ controller   │◀────────────▶│ aiohttp  ─▶  Hub     │◀──────────────▶ │ car │ x4
 └──────────────┘   (Wi-Fi)    │ (web)     (game)     │                 └─────┘

@@ -451,7 +451,7 @@ class Car:
 
 
 class BleCar(Car):
-    """A real car over Bluetooth LE (CoreBluetooth on macOS, BlueZ on Linux/Pi)."""
+    """A real car over Bluetooth LE (CoreBluetooth on macOS, BlueZ on Linux)."""
 
     kind = "ble"
 

@@ -2,11 +2,11 @@
 
 ## Why this stack
 
-The goal is the fewest moving parts that run on both a Mac laptop and a Raspberry Pi, with nothing to install on the phones.
+The goal is the fewest moving parts that run on a laptop, with nothing to install on the phones.
 
 | Piece | Choice | Why |
 |---|---|---|
-| Bluetooth | **Python + bleak** | Pure-Python cross-platform BLE: CoreBluetooth on macOS, BlueZ on Linux and the Pi. No native compiling. Mature and async. |
+| Bluetooth | **Python + bleak** | Pure-Python cross-platform BLE: CoreBluetooth on macOS, BlueZ on Linux. No native compiling. Mature and async. |
 | Web + realtime | **aiohttp** | One library serves the pages *and* the WebSockets, in the same asyncio event loop as bleak, so car events and phone input share one thread with no locks. |
 | Phone UI | **Plain HTML/CSS/JS modules** | No build step, no framework, and it loads instantly on any phone browser. A WebSocket over plain `http://` on a LAN works in iOS Safari and Android Chrome. |
 | QR code | **segno** | Pure Python. Prints the join link in the terminal and on the dashboard. |
@@ -151,9 +151,3 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 - **Tilt to steer**: motion sensors need https, so the hub also serves https on port 8443 with its own certificate. The link carries the player id, so the driver keeps their car.
 - **Records and handicaps** in `~/.opendrive/records.json`. Lap records are per track layout, and only laps the map confirms count.
 - **Confetti**, home-screen app manifest and icons.
-
-### Phase 7: Raspberry Pi hub
-
-- Pi 4 or 5 with Raspberry Pi OS. Same code: bleak uses BlueZ. Run it as a `systemd` service.
-- Make the Pi its own Wi-Fi hotspot (`nmcli device wifi hotspot ssid OPENDRIVE …`) so the whole set is portable, and print a QR card for the box lid.
-- The onboard Bluetooth handles about 4 simultaneous car connections. For more, add a USB Bluetooth dongle and split cars across adapters (bleak supports choosing an adapter).
