@@ -73,6 +73,7 @@ class BattleSettings:
     lives: int = 3  # last car standing only
     sudden_death_seconds: float = 60.0  # last car standing: from then on, hits do more damage
     sudden_death_factor: float = 2.5
+    sudden_death_reach: float = 100.0  # and blasters reach this much further every second (mm), up to the whole lap
 
     zones: int = 2
     zone_energy: float = 50.0
@@ -147,6 +148,7 @@ class Battle:
         self._last_tick: float | None = None
         self._started_at: float | None = None
         self.sudden_death = False
+        self._sudden_death_at = 0.0
         self._next_id = 0
 
     # -- queries ---------------------------------------------------------------
@@ -204,6 +206,7 @@ class Battle:
         self._started_at = self._started_at or now
         if self.has_lives and not self.sudden_death and now - self._started_at >= self.settings.sudden_death_seconds:
             self.sudden_death = True
+            self._sudden_death_at = now
             self.emit({"kind": "suddendeath"})
         for f in self.fighters.values():
             f.energy = min(ENERGY, f.energy + self.settings.energy_regen * dt)
@@ -282,10 +285,18 @@ class Battle:
                 out.append((ahead_mm(me, spot, self.lap_mm), o, spot))
         return sorted(out, key=lambda t: t[0])
 
+    def blaster_range(self, now: float) -> float:
+        """Two evenly matched cars can circle a big track for minutes without
+        getting near each other, so in sudden death nowhere stays out of reach."""
+        s = self.settings
+        grown = s.sudden_death_reach * (now - self._sudden_death_at) if self.sudden_death else 0.0
+        return s.blaster_range + grown
+
     def _fire_blaster(self, f: Fighter, me: Spot, now: float) -> None:
         s = self.settings
+        reach = self.blaster_range(now)
         target = next((o for d, o, spot in self._targets(f, now)
-                       if d <= s.blaster_range and abs(spot.lane - me.lane) <= 1), None)
+                       if d <= reach and abs(spot.lane - me.lane) <= 1), None)
         self.emit({"kind": "shot", "weapon": "blaster", "carId": f.car_id, "target": target.car_id if target else None})
         if target and self._hit(target, f.car_id, "blaster", s.blaster_damage, now):
             target.slow_until = now + s.blaster_slow_seconds

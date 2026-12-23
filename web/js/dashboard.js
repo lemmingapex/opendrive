@@ -376,7 +376,7 @@ function onEvent(ev) {
     sound.play("explosion");
     sound.say(ev.by ? `${ev.by} takes out ${ev.driver}!` : `${ev.driver} is down!`);
   } else if (ev.kind === "suddendeath") {
-    text = "☠️ Sudden death! Hits do much more damage";
+    text = "☠️ Sudden death! Hits do much more damage, and blasters reach further every second";
     banner("☠️ <em>SUDDEN DEATH</em>");
     sound.play("alarm");
     sound.say("Sudden death!");

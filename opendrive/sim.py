@@ -52,6 +52,7 @@ class SimCar(Car):
         self._bias = 0.0
         self._x_speed = 600
         self._stop_at_joint = False
+        self.bad_uturns = 0  # this many U-turns spin a full circle, as real ones sometimes do
         self._mv = 4150 - 40 * index
         self._off_track_until = 0.0
         self._last_report = 0.0
@@ -85,6 +86,9 @@ class SimCar(Car):
             (believed,) = struct.unpack("<f", p)
             self._bias = believed - self._x * self._dir
         elif msg_id == Msg.TURN:
+            if self.bad_uturns > 0:
+                self.bad_uturns -= 1
+                return
             self._dir = -self._dir
             self._dist = SIM_TRACK[self._piece_idx][1] - self._dist
         elif msg_id == Msg.STOP_ON_TRANSITION:

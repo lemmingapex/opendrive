@@ -98,6 +98,7 @@ class Hub:
         self.race = Race(self._emit, settings.race)
         self.race.on_phase = self._on_race_phase
         self.race.blocked_lanes = self.blocked_lanes
+        self.race.driving_backwards = self._driving_backwards
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -209,8 +210,8 @@ class Hub:
         tracker = self.trackers.get(car.id)
         if kind == "position" and tracker:
             now = time.monotonic()
-            self.race.on_position(car, msg["piece"], now)
             self._on_track_events(car, tracker.on_position(msg["piece"], car.reading_backwards, now), now)
+            self.race.on_position(car, msg["piece"], now)  # after the tracker: it asks which way the car faces
         elif kind == "transition" and tracker:
             now = time.monotonic()
             events = tracker.on_transition(now, msg.get("left_wheel_cm"), msg.get("right_wheel_cm"))
@@ -284,6 +285,11 @@ class Hub:
                 to = self._free_lane_near(other)
                 if to is not None:
                     asyncio.create_task(self._go_to_lane(other, to))
+
+    def _driving_backwards(self, car: Car) -> bool:
+        """The map says the car is going the wrong way round (False if it can't tell)."""
+        tracker = self.trackers[car.id]
+        return tracker.located and tracker.backwards
 
     def blocked_lanes(self) -> set[int]:
         """Lanes with a dead car in them, as seen by a car driving forwards."""
@@ -732,7 +738,7 @@ class Hub:
                     # Only the start/finish piece says which way is forwards: other
                     # pieces may be laid backwards (and an old map may be out of date).
                     on_start = car.piece in (protocol.PIECE_START, protocol.PIECE_FINISH)
-                    if on_start and car.reading_backwards and now - last_uturn[car.id] > 3:
+                    if on_start and car.reading_backwards and now - last_uturn[car.id] > s.race.uturn_seconds:
                         last_uturn[car.id] = now
                         await car.u_turn()
                     laps = self.trackers[car.id].recorder.clean_laps()

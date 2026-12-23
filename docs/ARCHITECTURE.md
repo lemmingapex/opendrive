@@ -85,7 +85,7 @@ Service `BE15BEEF-6186-407E-8381-0BD89C4D8DF4`. Write commands to `…BEE1`, sub
 | 0x24 | → car | Set speed | `speed:i16 mm/s, accel:i16 mm/s², respect_limit:u8` |
 | 0x25 | → car | Change lane | `h_speed:u16, h_accel:u16, offset:f32 mm, hop:u8, tag:u8` |
 | 0x2C | → car | Set offset from road center | `offset:f32`. Only changes where the car *believes* it is: follow it with a lane change to move the car |
-| 0x32 | → car | Turn | `type:u8` (3 = U-turn), `trigger:u8` (0 = now) |
+| 0x32 | → car | Turn | `type:u8` (3 = U-turn), `trigger:u8` (0 = now). Not reliable: the car may spin 360° and carry on |
 | 0x4A | → car | Stop at the next piece joint | none. The car brakes itself, with no Bluetooth delay |
 | 0x33 | → car | Lights pattern | `count:u8` + 3× `(channel, effect, start, end, cycles/10s)` |
 | 0x1A / 0x1B | ↔ | Battery request / response | `mV:u16` |
@@ -109,7 +109,7 @@ Checked on a real Groundshock, and recorded in [tests/fixtures/](../tests/fixtur
 ### Phase 3: Race mode ✅ (in [opendrive/racing.py](../opendrive/racing.py))
 
 - **Grid → countdown → race → results**, run from the dashboard (1/3/5/10 laps). Every car with a driver enters.
-- **Grid**: every car starts at the painted line, each in its own lane. The hub drives the cars round slowly. When one is on piece 34, settled in its lane, the hub sends "stop at the next joint" (0x4A), and that joint is the line. A car that isn't ready in time goes round again. Lanes are assigned once the cars have calibrated, in their left-to-right order, so lane changes never cross. A car that reads the start/finish piece backwards is facing the wrong way and gets U-turned. Cars that come off the track, or don't arrive within 75 s, don't start.
+- **Grid**: every car starts at the painted line, each in its own lane. The hub drives the cars round slowly. When one is on piece 34, settled in its lane, the hub sends "stop at the next joint" (0x4A), and that joint is the line. A car that isn't ready in time goes round again. Lanes are assigned once the cars have calibrated, in their left-to-right order, so lane changes never cross. A car that reads the start/finish piece backwards is facing the wrong way and gets U-turned; with a map, so does a car that reads any other piece the wrong way twice in a row. Real cars often spin a full circle instead of half of one, so the hub checks the next track codes and tries again after 1.5 s. Cars that come off the track, or don't arrive within 75 s, don't start.
 - **Countdown on the cars' own lights**: three red blinks, then green. Throttle before green is a **jump start**: a 2 s penalty and no reaction time.
 - Laps count from the start signal. Live positions come from laps plus piece transitions since the line. Finished cars keep driving (a victory lap), because a car parked on a live track gets hit.
 - The race ends when everyone finishes, or 20 s after the winner. Results show total time, best lap, the fastest lap of the race (⚡) and reaction times.
@@ -136,7 +136,7 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 - **Knocked-out cars crawl** (320 mm/s) instead of stopping, because parked cars get rammed. Cars out of lives drive on without weapons.
 - **Modes**: *Battle race* and *Last car standing* (three lives). A takedown refills the winner's energy instead of giving a time bonus, so the order at the line is the result.
 - Positions within a piece are dead reckoning from the last joint (tens of mm off), so ranges are generous and mines trigger on "passed it in this lane".
-- Checked with four real cars in a 3-lap battle race: hits and knockouts slowed the cars as intended, and all four finished. *Last car standing* took over two minutes for one car to lose its lives, which is why there's sudden death (not yet tried on real cars).
+- Checked with four real cars in a 3-lap battle race: hits and knockouts slowed the cars as intended, and all four finished. *Last car standing* needs its sudden death: with 2.5 times the damage alone, two evenly matched cars on a 6.9 m track met once in two minutes and nobody was knocked out. So in sudden death the blaster's range also grows by 10 cm a second. With that, two real cars played to a winner in 92 seconds.
 - Left out: a *time trial* mode. Lap records cover it: drive alone and beat the table.
 
 **Driving assists** ([opendrive/driving.py](../opendrive/driving.py)), always on:

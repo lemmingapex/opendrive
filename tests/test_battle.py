@@ -141,6 +141,17 @@ class BattleTests(unittest.TestCase):
         b.action("a", "blaster", self.now)
         self.assertEqual(b.fighters["b"].hp, 65)
 
+    def test_in_sudden_death_blasters_reach_further_and_further(self):
+        b = self.battle("a", "b", lives=True)
+        far = {"a": (0, 1), "b": (3000, 1)}
+        self.tick(b, **far)
+        self.tick(b, dt=60, **far)  # sudden death begins
+        b.action("a", "blaster", self.now)
+        self.assertEqual(self.kinds("hit"), [])  # 0.9 m, as ever
+        self.tick(b, dt=22, **far)
+        b.action("a", "blaster", self.now)
+        self.assertEqual([e["carId"] for e in self.kinds("hit")], ["b"])
+
     def test_finished_cars_are_out_of_the_fight(self):
         b = self.battle("a", "b")
         b.finish("b")

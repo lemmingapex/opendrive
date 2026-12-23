@@ -288,8 +288,11 @@ class Car:
         return bool(self.flags & protocol.PARSEFLAG_REVERSE_PARSING)
 
     async def u_turn(self) -> None:
+        """Turn round. Not reliable: real cars sometimes spin a full circle and
+        carry on the way they were going, so check the next track codes."""
         self._forget_lane()  # left and right just swapped
         self._last_lane_cmd_at = time.monotonic()  # let the turn finish before reading lanes again
+        self.flags ^= protocol.PARSEFLAG_REVERSE_PARSING  # until the next code says which way it really faces
         await self.send(protocol.u_turn())
         self.on_event(self, {"type": "uturn"})
 

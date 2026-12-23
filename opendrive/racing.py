@@ -49,6 +49,7 @@ THROTTLE_THRESHOLD = 0.05
 class RaceSettings:
     grid_speed: int = 350  # mm/s while lining up
     grid_timeout: float = 75.0  # room for a few laps of a big track; cars not on the grid by then don't start
+    uturn_seconds: float = 1.5  # after a U-turn, the track codes tell by now whether it worked
     lane_settle_seconds: float = 1.5  # a lane change (and its speed-up) must finish before stopping on the grid
     lane_assign_seconds: float = 3.0  # wait this long for every car to know its lane before assigning grid lanes
     beat_seconds: float = 1.0  # one countdown light
@@ -71,6 +72,7 @@ class Entry:
     lane_sent_at: float | None = None
     stopping_since: float | None = None  # asked to brake on the line
     last_uturn_at: float = 0.0
+    wrong_way_reads: int = 0  # track codes in a row, while lining up, that say it's facing backwards
     jump_start: bool = False
     hold_until: float = 0.0
     reaction: float | None = None
@@ -91,6 +93,7 @@ class Race:
         self.mode = RACE
         self.battle: Battle | None = None
         self.blocked_lanes: Callable[[], set[int]] = set  # lanes with a dead car standing in them
+        self.driving_backwards: Callable[[Car], bool] = lambda car: False  # by the map; the hub knows
         self.total_laps = 0
         self.countdown = 0
         self.entries: dict[str, Entry] = {}
@@ -216,10 +219,16 @@ class Race:
         car = e.car
         on_start = piece in (protocol.PIECE_START, protocol.PIECE_FINISH)
         # Reading the start/finish piece backwards = facing the wrong way round.
-        # (Other pieces can be laid backwards, so they can't tell.)
-        if on_start and car.reading_backwards:
-            if now - e.last_uturn_at > 3:
+        # Other pieces can be laid backwards, so they need the map to tell, and
+        # two in a row, because cars misread a code now and then. Asking on
+        # every piece matters: a U-turn often spins a full circle, and waiting
+        # for the start/finish piece would allow only one try a lap.
+        wrong_way = car.reading_backwards if on_start else self.driving_backwards(car)
+        e.wrong_way_reads = e.wrong_way_reads + 1 if wrong_way else 0
+        if wrong_way:
+            if (on_start or e.wrong_way_reads >= 2) and now - e.last_uturn_at > self.settings.uturn_seconds:
                 e.last_uturn_at = now
+                e.wrong_way_reads = 0
                 e.lane_sent_at = None  # its left and right just swapped
                 self._spawn(car.u_turn())
             return

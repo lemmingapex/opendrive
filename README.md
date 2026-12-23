@@ -126,7 +126,7 @@ With everyone holding a car, pick the number of laps on the dashboard and press 
 Pick a **Mode** next to the lap count (battles need the track map):
 
 - **Battle race**: a normal race, with weapons.
-- **Last car standing**: three lives each, laps don't matter, the last one left wins. After a minute it's sudden death: hits do 2.5 times the damage. A car that stays off the track for 15 seconds is out. Needs two drivers.
+- **Last car standing**: three lives each, laps don't matter, the last one left wins. After a minute it's sudden death: hits do 2.5 times the damage, and blasters reach further every second until they cover the whole track. A car that stays off the track for 15 seconds is out. Needs two drivers.
 
 | Weapon | Energy | What it does |
 |---|---|---|
@@ -179,7 +179,7 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | Track codes in curves at speed | ✅ Above about 950 mm/s cars stop reporting codes in curves. The hub follows them by the joints between pieces |
 | Tilt steering, sound and home-screen app on real phones | ❓ Not tried yet |
 | Negative offset is "left" | ✅ Confirmed: ◀ moves the car to its own left (`--flip-lanes` exists if a car ever disagrees) |
-| U-turn (0x32) | ✅ Confirmed |
+| U-turn (0x32) | ⚠️ Works about 7 times in 10. Of 27 tries on real cars, 19 worked, 6 spun a full circle and carried on the same way, and 2 came off the track. While lining up, the hub checks the track codes after a turn and tries again: all 9 cars that started the wrong way round reached the line, in under 30 seconds |
 | Position flag 0x40 | ✅ Means "reading this piece backwards": either the piece is laid the other way round, or the car is driving backwards. Only the start/finish piece, or the track map, tells which. Lanes read mirrored on such pieces |
 | Curve location ids | ✅ Decoded: 2 code rows per lane for lanes 0-9, 3 for lanes 10-15, so cars calibrate their lane on curves too |
 | Engine color via lights pattern (0x33) | ✅ Confirmed: the race countdown blinks red, red, red, then green on a real car |

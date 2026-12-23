@@ -9,7 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from opendrive import protocol
 from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, Car, assign_lanes
 from opendrive.hub import Settings
-from opendrive.racing import RaceSettings
+from opendrive.racing import Entry, Race, RaceSettings
 from opendrive.server import HUB, make_app
 from opendrive.sim import SIM_LAYOUT
 from opendrive.track import TrackMap
@@ -171,6 +171,37 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(max(gaps), 0.5)  # Ben at half throttle falls behind
         self.assertGreaterEqual(gaps[-1], gaps[0])
         await dash.close()
+
+    async def test_a_car_facing_backwards_lines_up_though_its_u_turns_keep_failing(self):
+        self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")
+        ws, car_id = await self.join("pa", "Ana", 0)
+        car = self.hub.cars[car_id]
+        car._dir = -1
+        car.bad_uturns = 5  # one try a lap would take longer than the grid waits
+        dash = await self.client.ws_connect("/ws")
+        await dash.send_json({"type": "hello", "role": "dashboard"})
+        await dash.send_json({"type": "raceStart", "laps": 1})
+        await self.wait_event(dash, "countdown", 25)
+        self.assertEqual(car.bad_uturns, 0)
+        self.assertEqual(car._dir, 1)
+        self.assertEqual(car._piece_idx, 0)  # on the line
+        self.assertLess(car._dist, 40)
+        await dash.send_json({"type": "stopAll"})
+        for w in (ws, dash):
+            await w.close()
+
+    async def test_one_misread_code_does_not_turn_a_car_that_is_lining_up(self):
+        car = FakeCar()
+        turns = []
+        race = Race(lambda e: None)
+        car.u_turn = lambda: turns.append(1) or asyncio.sleep(0)
+        entry = Entry(car, "Ana")
+        for wrong, now in ((True, 10.0), (False, 10.5), (True, 11.0), (True, 11.5)):
+            self.assertEqual(turns, [])
+            race.driving_backwards = lambda c: wrong
+            race._on_grid_position(entry, 36, now)
+            await asyncio.sleep(0)
+        self.assertEqual(turns, [1])  # only the second read in a row counts
 
     async def test_a_car_off_the_track_sits_out_and_the_rest_race(self):
         ws_a, car_a = await self.join("pa", "Ana", 0)

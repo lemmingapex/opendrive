@@ -181,7 +181,7 @@ function onBattleEvent(ev) {
       }
       return true;
     case "suddendeath":
-      toast("☠️ SUDDEN DEATH! Hits hurt more");
+      toast("☠️ SUDDEN DEATH! Hits hurt more, blasters reach further");
       sound.play("alarm");
       return true;
     case "out":
