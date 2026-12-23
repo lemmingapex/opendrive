@@ -67,6 +67,29 @@ def assign_lanes(cars: list["Car"], blocked: set[int] = frozenset()) -> dict[str
     return {c.id: lane for c, lane in zip(order, best)}
 
 
+# Each car's color on its engine light and on every screen, close to its paint
+# so you can tell which car is yours. Skull (black) and Thermo (red) go by
+# their trim: both in red would look the same.
+MODEL_COLORS = {
+    8: "#0a6cff",  # Groundshock: blue
+    9: "#ff2a2a",  # Skull: red
+    10: "#ffcc00",  # Thermo: gold
+    11: "#3ddc3d",  # Nuke: green
+    12: "#d5dee6",  # Guardian: silver
+    14: "#ff8a1f",  # Big Bang: orange
+}
+OTHER_COLORS = ["#bf5af2", "#ff5fb0", "#3fe0e0", "#a88b6a"]  # other models, and a second car of the same model
+
+
+def pick_color(model_id: int | None, used: set[str]) -> str:
+    """A car's own color, or one no other car has. The six known cars keep theirs free for them."""
+    own = MODEL_COLORS.get(model_id)
+    if own and own not in used:
+        return own
+    spare = [*OTHER_COLORS, *MODEL_COLORS.values()]
+    return next((c for c in spare if c not in used), spare[len(used) % len(spare)])
+
+
 class Car:
     kind = "base"
 

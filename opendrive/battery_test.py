@@ -12,8 +12,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import protocol
-from .cars import BleCar, assign_lanes
-from .hub import PALETTE
+from .cars import BleCar, assign_lanes, pick_color
 
 POLL_SECONDS = 3.0
 HEALTHY_SECONDS = 120  # a healthy car is rated for ~12 minutes; 2 minutes is a low bar
@@ -79,7 +78,7 @@ async def run(speed: int = 400, max_seconds: float = HEALTHY_SECONDS, scan_secon
     cars = []
     for i, (device, adv) in enumerate(devices):
         model = protocol.model_from_manufacturer_data(adv.manufacturer_data)
-        car = BleCar(device, model, PALETTE[i % len(PALETTE)], on_event)
+        car = BleCar(device, model, pick_color(model, {c.color for c in cars}), on_event)
         if any(c.name == car.name for c in cars):
             car.name = f"{car.name} #{i + 1}"
         results[car.id] = Result(car)

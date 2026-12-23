@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import protocol
-from .cars import LANE_OFFSETS, BleCar, Car, assign_lanes, nearest_lane
+from .cars import LANE_OFFSETS, BleCar, Car, assign_lanes, nearest_lane, pick_color
 from .driving import Spot, curve_limit, curve_speed, track_lane, traffic_limit
 from .protocol import Effect
 from .race import LapCounter
@@ -22,9 +22,6 @@ from .records import HANDICAPS, Records, track_key
 from .track import CarTracker, TrackMap, load_map, map_from_laps, save_map
 
 log = logging.getLogger(__name__)
-
-# Distinct, saturated colors: shown in the UI and on the car's engine LEDs.
-PALETTE = ["#ff2d55", "#0a84ff", "#30d158", "#ffd60a", "#bf5af2", "#ff9f0a", "#64d2ff", "#ffffff"]
 
 # Top speeds to choose from on the dashboard, mm/s on the straights. Curves have their own limit.
 SPEED_LEVELS = {"chill": 700, "normal": 1000, "fast": 1400, "insane": 1800}
@@ -126,9 +123,8 @@ class Hub:
 
     # -- cars --------------------------------------------------------------------
 
-    def _next_color(self) -> str:
-        used = {car.color for car in self.cars.values()}
-        return next((c for c in PALETTE if c not in used), PALETTE[len(self.cars) % len(PALETTE)])
+    def _color_for(self, model_id: int | None) -> str:
+        return pick_color(model_id, {car.color for car in self.cars.values()})
 
     def _add_car(self, car: Car) -> None:
         same_name = sum(1 for c in self.cars.values() if c.name.split(" #")[0] == car.name)
@@ -147,7 +143,7 @@ class Hub:
 
         models = [8, 9, 10, 11, 12, 16, 18, 19]
         for i in range(count):
-            self._add_car(SimCar(i, models[i % len(models)], self._next_color(), self._on_car_event))
+            self._add_car(SimCar(i, models[i % len(models)], self._color_for(models[i % len(models)]), self._on_car_event))
         await asyncio.gather(*(car.connect() for car in self.cars.values()))
 
     async def scan(self) -> None:
@@ -169,7 +165,7 @@ class Hub:
                     existing.device = device  # fresher handle helps reconnects
                     continue
                 model = protocol.model_from_manufacturer_data(adv.manufacturer_data)
-                car = BleCar(device, model, self._next_color(), self._on_car_event)
+                car = BleCar(device, model, self._color_for(model), self._on_car_event)
                 self._add_car(car)
                 new_cars.append(car)
         except (BleakError, OSError) as e:
@@ -480,7 +476,7 @@ class Hub:
             return
 
         if kind == "raceStart":
-            await self.start_race(msg.get("laps", 3), str(msg.get("mode", RACE)))
+            await self.start_race(msg.get("laps", 5), str(msg.get("mode", RACE)))
             return
         if kind == "raceAbort":
             if self.race.active:
@@ -632,7 +628,7 @@ class Hub:
         try:
             laps = max(1, min(50, int(laps)))
         except (TypeError, ValueError):
-            laps = 3
+            laps = 5
         if mode not in MODES:
             mode = RACE
         if mode != RACE and (self.track is None or self.track.stale):

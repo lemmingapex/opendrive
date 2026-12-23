@@ -87,7 +87,7 @@ This is the moment to check the hardware assumptions (see [What to verify on rea
 python -m opendrive
 ```
 
-1. Open the dashboard on the laptop: **http://localhost:8080/dashboard**. Cars are found and connected automatically; press **Scan for cars** to pick up any that woke later. Each car's engine light changes to its color in the UI.
+1. Open the dashboard on the laptop: **http://localhost:8080/dashboard**. Cars are found and connected automatically; press **Scan for cars** to pick up any that woke later. Each car has its own color, close to its paint, on its engine light and on every screen: Nuke green, Guardian silver, Skull red, Groundshock blue, Thermo gold, Big Bang orange. Other models get a spare color.
 2. On the phone, scan the QR code, type your name, and tap a car. The car pulses its light so you can spot it.
 3. Drive:
    - **Throttle** (right): drag up and down. It stays where you leave it, like the original app.
@@ -112,7 +112,7 @@ With a map, a lap only counts if the car drove the whole track: U-turning back a
 
 ### 8. Race!
 
-With everyone holding a car, pick the number of laps on the dashboard and press **Start race**:
+With everyone holding a car, pick 5 or 10 laps on the dashboard and press **Start race**:
 
 1. **Lining up**: the hub drives every car to the painted start/finish line, each in its own lane. The cars go round slowly and brake at the line, so this can take up to a lap or two. Lanes keep the cars' left-to-right order, so nobody cuts across anybody. A car that's off the track sits the race out. Hands off: throttles are locked.
 2. **Countdown**: the cars' engine lights blink **red, red, red**, then turn **green**. Phones and the dashboard count down with them. Touch the throttle before green and you get a **2-second jump-start penalty**.
@@ -137,7 +137,7 @@ Pick a **Mode** next to the lap count (battles need the track map):
 | 🛡️ Shield | 30 | Takes the next hit within 3 seconds |
 | 🚀 Boost | 25 | 30% faster for 2 seconds (the hub still brakes for curves) |
 
-Hits happen to the real cars: they slow down and their lights flash. At 0 health a car is **knocked out**: it crawls and throbs red for 4 seconds, then returns with full health. Taking someone out refills your energy. Drive through a glowing 🔋 **power zone** on the dashboard's map for energy and health.
+Hits happen to the real cars: they slow down and their lights flash (pulsing white means a shield). At 0 health a car is **knocked out**: it crawls and throbs red for 4 seconds, then returns with full health. Taking someone out refills your energy. Drive through a glowing 🔋 **power zone** on the dashboard's map for energy and health.
 
 ### 10. Extras
 

@@ -7,7 +7,7 @@ import unittest
 from aiohttp.test_utils import TestClient, TestServer
 
 from opendrive import protocol
-from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, Car, assign_lanes
+from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, MODEL_COLORS, Car, assign_lanes, pick_color
 from opendrive.hub import Settings
 from opendrive.racing import Entry, Race, RaceSettings
 from opendrive.server import HUB, make_app
@@ -319,6 +319,27 @@ class FakeCar(Car):
     async def report(self, piece, location, flags=0):
         self.handle_message(protocol.encode_position_update(location, piece, self.offset or 0.0, 400, flags))
         await asyncio.sleep(0)
+
+
+class ColorTests(unittest.TestCase):
+    def test_every_car_gets_its_own_color_in_any_order(self):
+        for models in ((8, 9, 11, 12), (12, 11, 9, 8), (1, None, 11, 9)):
+            used = {}
+            for m in models:
+                used[m] = pick_color(m, set(used.values()))
+            self.assertEqual(len(set(used.values())), 4)
+            for m in models:
+                self.assertEqual(used[m], MODEL_COLORS.get(m, used[m]))
+
+    def test_a_second_car_of_the_same_model_looks_different(self):
+        first = pick_color(11, set())
+        self.assertNotIn(pick_color(11, {first}), MODEL_COLORS.values())
+
+    def test_there_is_a_color_for_any_number_of_cars(self):
+        used = set()
+        for _ in range(12):
+            used.add(pick_color(None, used))
+        self.assertEqual(len(used), 10)
 
 
 class LaneTests(unittest.IsolatedAsyncioTestCase):

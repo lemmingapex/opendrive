@@ -191,7 +191,7 @@ class Battle:
         if now < f.emp_until:
             return "#4060ff", Effect.THROB, 80
         if now < f.shield_until or now < f.safe_until:
-            return "#ffffff", Effect.STEADY, 0
+            return "#ffffff", Effect.THROB, 30  # pulsing: a silver car is always white
         if now < f.charged_until:
             return "#00ff40", Effect.STEADY, 0
         return None
