@@ -130,6 +130,17 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(self.kinds("out")[0]["carId"], "b")
         self.assertEqual(b.speed_effect("b", self.now), (1.0, None))  # drives on, out of the way
 
+    def test_sudden_death_makes_hits_hurt_more(self):
+        b = self.battle("a", "b", lives=True)
+        self.tick(b, a=(0, 1), b=(300, 1))
+        b.action("a", "blaster", self.now)
+        self.assertEqual(b.fighters["b"].hp, 90)
+        self.tick(b, dt=61, a=(0, 1), b=(300, 1))
+        self.tick(b, a=(0, 1), b=(300, 1))
+        self.assertEqual(len(self.kinds("suddendeath")), 1)
+        b.action("a", "blaster", self.now)
+        self.assertEqual(b.fighters["b"].hp, 65)
+
     def test_finished_cars_are_out_of_the_fight(self):
         b = self.battle("a", "b")
         b.finish("b")

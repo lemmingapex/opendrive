@@ -251,7 +251,7 @@ function renderRaceChrome(race) {
     const leader = entries.find((e) => e.pos === 1);
     title = race.laps
       ? `${name} · Lap ${leader ? leader.lap : 1}/${race.laps}`
-      : `${name} · ${entries.filter((e) => e.battle && !e.battle.out).length} left`;
+      : `${name} · ${entries.filter((e) => e.battle && !e.battle.out).length} left${race.battle?.suddenDeath ? " · SUDDEN DEATH" : ""}`;
   } else if (phase === "results") {
     title = `${name} FINISHED`;
   }
@@ -375,6 +375,11 @@ function onEvent(ev) {
     banner(ev.by ? `${escapeHtml(ev.by)} 💥 <em>${escapeHtml(ev.driver)}</em>` : `💥 ${escapeHtml(ev.driver)}`, ev.byCar ?? ev.carId);
     sound.play("explosion");
     sound.say(ev.by ? `${ev.by} takes out ${ev.driver}!` : `${ev.driver} is down!`);
+  } else if (ev.kind === "suddendeath") {
+    text = "☠️ Sudden death! Hits do much more damage";
+    banner("☠️ <em>SUDDEN DEATH</em>");
+    sound.play("alarm");
+    sound.say("Sudden death!");
   } else if (ev.kind === "out") {
     text = `${ev.driver} is out! ${ev.left} left`;
   } else if (ev.kind === "pickup") {

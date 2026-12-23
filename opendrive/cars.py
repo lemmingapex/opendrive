@@ -37,7 +37,9 @@ LANE_HOLD_ACCEL = 1500
 # car is briefly sped up to change lanes.
 LANE_CHANGE_MIN_SPEED = 450
 LANE_CHANGE_BOOST_SECONDS = 1.2
-OFF_TRACK_GRACE = 2.5  # a parked car says "not on track" until it has driven for about half a second
+# Cars say "not on track" while parked, until they've driven for about half a
+# second, and for about a second after a U-turn. Only believe it if it lasts.
+OFF_TRACK_GRACE = 2.5
 
 EventCallback = Callable[["Car", dict], None]
 
@@ -91,6 +93,7 @@ class Car:
         self.low_battery = False  # the car's own flag: more reliable than voltage
         self.on_charger = False
         self.on_track = True  # until the car says otherwise (status message 0x3F)
+        self._off_since: float | None = None  # when it last lost the track, until it reads a code again
 
         self.lane: int | None = None  # the lane it's meant to be in; it steers back if it drifts
         self.true_offset: float | None = None  # last offset read from the track itself
@@ -132,6 +135,7 @@ class Car:
         try:
             await self._open()
             await self.send(protocol.sdk_mode(True))
+            await self.send(protocol.set_speed(0, 2500))  # it may still be rolling from before it dropped out
             await self.send(protocol.set_offset_from_road_center(0.0))
             await self.send(protocol.version_request())
             await self.send(protocol.battery_request())
@@ -165,6 +169,8 @@ class Car:
     def link_lost(self) -> None:
         """Subclasses call this when the transport drops unexpectedly."""
         self._cancel_tasks()
+        self.target_speed = 0
+        self.driving_since = None
         if self.status != "disconnected":
             log.warning("%s: connection lost", self.name)
             self._set_status("disconnected")
@@ -230,9 +236,12 @@ class Car:
 
     @property
     def off_track(self) -> bool:
-        """It's really off the track, not just parked (see OFF_TRACK_GRACE)."""
-        return self.delocalized or (not self.on_track and self.driving_since is not None
-                                    and time.monotonic() - self.driving_since > OFF_TRACK_GRACE)
+        """It's really off the track, not just parked or turning round (see OFF_TRACK_GRACE)."""
+        if self._off_since is None:
+            return False
+        if self.driving_since is None:
+            return self.delocalized
+        return time.monotonic() - max(self._off_since, self.driving_since) > OFF_TRACK_GRACE
 
     async def change_lane(self, direction: int) -> int:
         """Move one lane left (-1) or right (+1). Returns the target lane index."""
@@ -334,6 +343,8 @@ class Car:
             self.speed = msg["speed"]
             self.flags = msg["flags"]
             self.delocalized = False
+            self.on_track = True  # it just read a track code
+            self._off_since = None
             fine = protocol.fine_lane_from_location(msg["piece"], msg["location"], self.reading_backwards)
             if fine is not None:
                 self.true_offset = protocol.fine_lane_offset(fine)
@@ -346,11 +357,17 @@ class Car:
             self.low_battery = msg["low_battery"]
             self.on_charger = msg["on_charger"]
             self.on_track = msg["on_track"]
+            if self.on_track and not self.delocalized:
+                self._off_since = None
+            elif self._off_since is None:
+                self._off_since = time.monotonic()
             if not self.on_track:  # picked up: it may be put down anywhere
                 self._forget_lane()
                 self.calibrated = False
         elif kind == "delocalized":
             self.delocalized = True
+            if self._off_since is None:
+                self._off_since = time.monotonic()
             self.speed = 0
             self._forget_lane()
         elif kind == "battery":

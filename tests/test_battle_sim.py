@@ -20,7 +20,7 @@ class HubCase(unittest.IsolatedAsyncioTestCase):
     cars = 2
 
     async def asyncSetUp(self):
-        race = RaceSettings(grid_speed=700, grid_timeout=20, beat_seconds=0.2, finish_timeout=5, gone_seconds=1,
+        race = RaceSettings(grid_speed=700, grid_timeout=20, beat_seconds=0.2, finish_timeout=5, gone_seconds=1, off_track_seconds=1,
                             battle=BattleSettings(blaster_range=4000, blaster_damage=50, knockout_seconds=0.5, safe_seconds=0.1))
         self.app = make_app(Settings(sim_cars=self.cars, max_speed=900, race=race), "http://test/")
         self.client = TestClient(TestServer(self.app))
@@ -77,6 +77,18 @@ class BattleSimTests(HubCase):
         battle_states = [e for e in a.events if e["type"] == "state" and e["race"]["battle"]]
         self.assertIn("energy", battle_states[-1]["race"]["entries"]["sim-0"]["battle"])
 
+    async def test_a_car_left_off_the_track_is_out(self):
+        a, b = await self.join(0), await self.join(1)
+        await a.ws.send_json({"type": "raceStart", "mode": "last"})
+        await self.until(lambda: self.hub.race.phase == "racing", 25, "the start")
+        a.throttle = b.throttle = 0.5
+        await asyncio.sleep(0.5)
+        car = self.hub.cars["sim-1"]
+        car._report_position = lambda: None
+        car.handle_message(protocol.encode_delocalized())
+        await self.until(lambda: self.hub.race.phase == "results", 8, "the car to be ruled out")
+        self.assertEqual([r["carId"] for r in self.hub.race.results], ["sim-0", "sim-1"])
+
     async def test_battle_race_counts_laps_and_a_lost_car_is_out_of_the_way(self):
         a, b = await self.join(0), await self.join(1)
         await a.ws.send_json({"type": "raceStart", "mode": "battle", "laps": 1})
@@ -103,6 +115,41 @@ class BattleSimTests(HubCase):
         self.assertEqual(self.hub.race.phase, "idle")
         texts = [e["text"] for e in self.events(a, "info")]
         self.assertTrue(any("two drivers" in t for t in texts) and any("track map" in t for t in texts), texts)
+
+
+class LineUpSimTests(HubCase):
+    async def test_mashing_buttons_cannot_hold_up_the_line_up(self):
+        a = await self.join(0)
+        await a.ws.send_str("{not json")
+        await a.ws.send_json({"type": "raceStart", "laps": 1})
+        await self.until(lambda: self.hub.race.phase == "grid", 3, "the line-up")
+        deadline = time.monotonic() + 18
+        while self.hub.race.phase in ("grid", "countdown"):
+            await a.ws.send_json({"type": "lane", "dir": -1 if time.monotonic() % 1 < 0.5 else 1})
+            await a.ws.send_json({"type": "uturn"})
+            await asyncio.sleep(0.1)
+            self.assertLess(time.monotonic(), deadline, "still lining up")
+        self.assertEqual(self.hub.race.phase, "racing")
+        self.assertFalse(self.hub.trackers["sim-0"].backwards)
+
+    async def test_a_double_click_starts_one_race(self):
+        a = await self.join(0)
+        await self.until(lambda: self.hub._driver_of("sim-0"), 2, "the driver")
+        await asyncio.gather(self.hub.start_race(1), self.hub.start_race(1))
+        await asyncio.sleep(0.3)
+        self.assertEqual(sum(t.get_name() == "race" and not t.done() for t in asyncio.all_tasks()), 1)
+        self.assertIn("A race is already running", [e["text"] for e in self.events(a, "info")])
+
+    async def test_leaving_during_the_line_up_does_not_strand_the_car(self):
+        a, b = await self.join(0), await self.join(1)
+        await a.ws.send_json({"type": "raceStart", "laps": 1})
+        await self.until(lambda: self.hub.race.phase == "grid", 3, "the line-up")
+        await b.ws.send_json({"type": "release"})
+        await asyncio.sleep(0.3)
+        self.assertGreater(self.hub.cars["sim-1"].target_speed, 0)
+        await self.until(lambda: self.hub.race.phase == "countdown", 18, "the countdown")
+        self.assertTrue(self.hub.race.entries["sim-1"].gridded)
+        self.assertEqual(self.events(a, "badlap"), [])
 
 
 class DrivingSimTests(HubCase):
@@ -149,6 +196,19 @@ class DrivingSimTests(HubCase):
         await other.connect()
         self.assertEqual(self.hub.obstacles, {})
 
+    async def test_no_car_runs_without_a_driver(self):
+        d, car = await self.join(0), self.hub.cars["sim-0"]
+        for message in ({"type": "claim", "carId": "sim-0"},
+                        {"type": "hello", "role": "controller", "playerId": "p0", "name": "Again"}):
+            d.throttle = 0.5
+            await self.until(lambda: car.target_speed > 0, 3, "the car to drive")
+            d._tasks[0].cancel()  # the phone's throttle messages stop...
+            await d.ws.send_json(message)  # ...but it isn't gone
+            await self.until(lambda: car.target_speed == 0, 0.5, f"a stop after {message['type']}")
+            d._tasks[0] = asyncio.create_task(d._send())
+        self.hub.cars["sim-1"].set_speed(700)  # nobody's car, moving for whatever reason
+        await self.until(lambda: self.hub.cars["sim-1"].target_speed == 0, 0.5, "the safety net")
+
     async def test_speed_level_and_handicap(self):
         d, car = await self.join(0), self.hub.cars["sim-0"]
         await d.ws.send_json({"type": "speedLevel", "level": "insane"})
@@ -164,6 +224,20 @@ class DrivingSimTests(HubCase):
 
 
 class ParkedCarTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_car_that_comes_back_is_told_to_stop(self):
+        class Dropped(FakeCar):
+            async def _open(self): pass
+            async def _close(self): pass
+
+        car = Dropped()
+        car.set_speed(900)
+        car.link_lost()
+        self.assertEqual(car.target_speed, 0)
+        car.sent.clear()
+        await car.connect()
+        self.assertEqual(car.sent[:2], [protocol.sdk_mode(True), protocol.set_speed(0, 2500)])
+        await car.disconnect()
+
     async def test_a_parked_car_is_not_off_the_track(self):
         # Real cars standing on the track report on_track = False until they've driven for ~0.5 s.
         car = FakeCar()
@@ -172,9 +246,26 @@ class ParkedCarTests(unittest.IsolatedAsyncioTestCase):
         car.set_speed(350)
         self.assertFalse(car.off_track)
         car.driving_since -= 3
+        car._off_since -= 3
         self.assertTrue(car.off_track)
         car.handle_message(protocol.encode_status(on_track=True))
         self.assertFalse(car.off_track)
+
+    async def test_the_blip_after_a_u_turn_is_not_off_the_track(self):
+        # A real Skull said "not on track" for a second after turning round.
+        car = FakeCar()
+        car.set_speed(350)
+        car.driving_since -= 60
+        car.handle_message(protocol.encode_status(on_track=False))
+        self.assertFalse(car.off_track)
+        car._off_since -= 3  # still nothing after 3 seconds: it's gone
+        self.assertTrue(car.off_track)
+        await car.report(51, 5 * 3)  # reads a code again
+        self.assertFalse(car.off_track)
+        car.handle_message(protocol.encode_delocalized())
+        self.assertFalse(car.off_track)
+        car.set_speed(0)
+        self.assertTrue(car.off_track)  # stopped, and its last word was that it's lost
 
 
 if __name__ == "__main__":

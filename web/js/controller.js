@@ -180,6 +180,10 @@ function onBattleEvent(ev) {
         navigator.vibrate?.(40);
       }
       return true;
+    case "suddendeath":
+      toast("☠️ SUDDEN DEATH! Hits hurt more");
+      sound.play("alarm");
+      return true;
     case "out":
       if (me) {
         toast(`You're out! ${ev.left} left`);

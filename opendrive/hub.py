@@ -241,6 +241,8 @@ class Hub:
             elif ev["kind"] == "line":
                 if self._mapping_car(car.id):
                     continue  # the mapping lap isn't anyone's lap
+                if self.race.phase in (GRID, COUNTDOWN) and self.race.is_entrant(car.id):
+                    continue  # driving to the line isn't a lap, good or bad
                 if ev["valid"] is False:
                     driver = self._driver_of(car.id)
                     self._emit({"kind": "badlap", "carId": car.id, "car": car.name, "driver": driver.name if driver else None})
@@ -342,8 +344,7 @@ class Hub:
         if player and player.client is client:
             player.client = None
             player.disconnected_at = time.monotonic()
-            if not self._hub_is_driving(player.car_id):  # lining up goes on: the phone may be back by the start
-                self._stop_player_car(player)
+            self._stop_player_car(player)
             log.info("%s disconnected", player.name)
             self._dirty = True
 
@@ -354,6 +355,8 @@ class Hub:
     def _stop_player_car(self, player: Player) -> None:
         player.throttle = 0.0
         car = self.cars.get(player.car_id or "")
+        if self._hub_is_driving(player.car_id):
+            return  # lining up and mapping go on without the driver, who may be back by the start
         if car and car.connected:
             car.set_speed(0, self.settings.brake)
 
@@ -396,7 +399,7 @@ class Hub:
             tracker = self.trackers[car.id]
             speed = car.speed if car.target_speed else 0
             mm = tracker.mm(now, speed)
-            if mm is None or not car.connected or car.off_track:
+            if mm is None or not car.connected or car.delocalized or car.off_track:
                 continue
             lane = car.lane if car.lane is not None else nearest_lane(car.offset or 0.0)
             self.spots[car.id] = Spot(mm, track_lane(lane, tracker.backwards), not tracker.backwards, speed)
@@ -419,8 +422,17 @@ class Hub:
                     if (player.client and player.car_id and player.throttle > 0 and now >= player.ignore_input_until
                             and not self._mapping_car(player.car_id) and not self.race.locked(player.car_id, now)):
                         self._apply_throttle(player)
+                self._stop_driverless_cars()
             except Exception:
                 log.exception("Drive loop error")
+
+    def _stop_driverless_cars(self) -> None:
+        """Safety net: whatever went wrong, a car only moves for the hub or a held throttle."""
+        driven = {p.car_id for p in self.players.values() if p.client and p.throttle > 0}
+        for car in self.cars.values():
+            if car.connected and car.target_speed and car.id not in driven and not self._hub_is_driving(car.id):
+                log.warning("%s was moving without a driver: stopped", car.name)
+                car.set_speed(0, self.settings.brake)
 
     def _battle_lights(self, battle, now: float) -> None:
         if self.race.go_at is None or now - self.race.go_at < 1.6:
@@ -533,11 +545,12 @@ class Hub:
         car = self.cars.get(player.car_id or "")
         if car is None or not car.connected:
             return
-        if self._mapping_car(car.id) and kind in ("lane", "uturn"):
-            return
+        lining_up = self.race.phase in (GRID, COUNTDOWN) and self.race.is_entrant(car.id)
+        if kind in ("lane", "uturn") and (lining_up or self._mapping_car(car.id)):
+            return  # the hub is driving: button mashing mustn't keep a car from its place on the line
         try:
             if kind == "lane":
-                direction = 1 if msg.get("dir", 1) > 0 else -1
+                direction = -1 if str(msg.get("dir", 1)).startswith("-") else 1
                 await self._change_lane(player, car, -direction if self.settings.flip_lanes else direction)
             elif kind == "uturn":
                 await car.u_turn()
@@ -563,7 +576,7 @@ class Hub:
         player.guest = bool(msg.get("guest"))
         player.client = client
         player.disconnected_at = None
-        player.throttle = 0.0
+        self._stop_player_car(player)
         client.player_id = pid
         log.info("%s joined", name)
         await self._tell_player(player)
@@ -581,10 +594,8 @@ class Hub:
         if holder and holder is not player:
             await player.client.send({"type": "error", "message": f"{car.name} is taken by {holder.name}"})
             return
-        if player.car_id and player.car_id != car_id:
-            self._stop_player_car(player)
+        self._stop_player_car(player)
         player.car_id = car_id
-        player.throttle = 0.0
         await self._tell_player(player)
         self._dirty = True
         if not car.connected and await self._try_connect(car) is False:

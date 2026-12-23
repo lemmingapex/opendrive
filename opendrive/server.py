@@ -54,7 +54,11 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
             if message.type != WSMsgType.TEXT:
                 continue
             try:
-                data = json.loads(message.data)
+                try:
+                    data = json.loads(message.data)
+                except ValueError:
+                    log.debug("Not JSON from %s: %.80s", client.remote, message.data)
+                    continue
                 if isinstance(data, dict):
                     await hub.handle(client, data)
             except Exception:

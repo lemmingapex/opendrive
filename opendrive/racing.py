@@ -55,7 +55,8 @@ class RaceSettings:
     jump_start_penalty: float = 2.0
     finish_timeout: float = 20.0  # after the winner finishes, everyone else gets this long
     last_timeout: float = 300.0  # last car standing: then whoever has most lives and health wins
-    gone_seconds: float = 8.0  # last car standing: a car that stays disconnected this long is out
+    gone_seconds: float = 8.0  # last car standing: a car that stays disconnected this long is out...
+    off_track_seconds: float = 15.0  # ...and so is one that isn't put back on the track: it can't be hit there
     battle: BattleSettings = field(default_factory=BattleSettings)
 
 
@@ -118,6 +119,7 @@ class Race:
         self.results = []
         self.go_at = None
         self.countdown = 0
+        self.phase = GRID  # right away, so a second click can't start a second race
         self._task = asyncio.create_task(self._run(), name="race")
 
     def abort(self) -> None:
@@ -296,8 +298,10 @@ class Race:
 
     def _last_car_standing(self, racers: list[Entry], now: float) -> bool:
         for e in racers:
-            e.gone_since = None if e.car.connected else e.gone_since or now
-            if e.gone_since and now - e.gone_since > self.settings.gone_seconds:
+            missing = not e.car.connected or e.car.off_track
+            e.gone_since = (e.gone_since or now) if missing else None
+            patience = self.settings.off_track_seconds if e.car.connected else self.settings.gone_seconds
+            if e.gone_since and now - e.gone_since > patience:
                 self.battle.eliminate(e.car.id, now)
         return len(self.battle.alive()) <= 1 or now - self.go_at > self.settings.last_timeout
 

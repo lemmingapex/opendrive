@@ -59,7 +59,7 @@ Hub → phone:
 |---|---|
 | `state` | Every car's telemetry, driver, laps, times and place on the map (`track`: piece index, mm from the line, the piece's span, reversed), plus `track` (map pieces with their start poses, `version`, whether it's `stale`, and the `mapping` lap in progress). Sent when anything changes (≤10 Hz) and at least every 2 s, which phones use to detect a dead socket |
 | `you` | Your player id and current car. `stopped` + `reason` when the hub forced a stop |
-| `event` | `lap`, `badlap` (crossed the line without driving the lap), `offtrack`, `info`, and in races `race` (phase change), `countdown`, `go`, `jumpstart`, `finish`, `results`; also `lost` (a car dropped out on the track), `record`, and in battles `shot`, `hit`, `takedown`, `respawn`, `pickup`, `out` |
+| `event` | `lap`, `badlap` (crossed the line without driving the lap), `offtrack`, `info`, and in races `race` (phase change), `countdown`, `go`, `jumpstart`, `finish`, `results`; also `lost` (a car dropped out on the track), `record`, and in battles `shot`, `hit`, `takedown`, `respawn`, `pickup`, `suddendeath`, `out` |
 | `error` | Shown as a toast |
 
 ### Latency budget
@@ -136,7 +136,7 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 - **Knocked-out cars crawl** (320 mm/s) instead of stopping, because parked cars get rammed. Cars out of lives drive on without weapons.
 - **Modes**: *Battle race* and *Last car standing* (three lives). A takedown refills the winner's energy instead of giving a time bonus, so the order at the line is the result.
 - Positions within a piece are dead reckoning from the last joint (tens of mm off), so ranges are generous and mines trigger on "passed it in this lane".
-- Checked with four real cars in a 3-lap battle race: hits and knockouts slowed the cars as intended, and all four finished. *Last car standing* has only been played in the simulator.
+- Checked with four real cars in a 3-lap battle race: hits and knockouts slowed the cars as intended, and all four finished. *Last car standing* took over two minutes for one car to lose its lives, which is why there's sudden death (not yet tried on real cars).
 - Left out: a *time trial* mode. Lap records cover it: drive alone and beat the table.
 
 **Driving assists** ([opendrive/driving.py](../opendrive/driving.py)), always on:
