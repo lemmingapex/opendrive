@@ -49,6 +49,8 @@ THROTTLE_THRESHOLD = 0.05
 class RaceSettings:
     grid_speed: int = 350  # mm/s while lining up
     grid_timeout: float = 75.0  # room for a few laps of a big track; cars not on the grid by then don't start
+    line_ask_mm: float = 220.0  # this far onto piece 34, ask a car that missed its code to brake at the line
+    stall_seconds: float = 3.0  # asked to brake, but no line by now: it stalled on the way
     uturn_seconds: float = 1.5  # after a U-turn, the track codes tell by now whether it worked
     lane_settle_seconds: float = 1.5  # a lane change (and its speed-up) must finish before stopping on the grid
     lane_assign_seconds: float = 3.0  # wait this long for every car to know its lane before assigning grid lanes
@@ -93,7 +95,9 @@ class Race:
         self.mode = RACE
         self.battle: Battle | None = None
         self.blocked_lanes: Callable[[], set[int]] = set  # lanes with a dead car standing in them
-        self.driving_backwards: Callable[[Car], bool] = lambda car: False  # by the map; the hub knows
+        # What the map says about a car (the hub knows):
+        self.driving_backwards: Callable[[Car], bool] = lambda car: False
+        self.map_piece: Callable[[Car], int | None] = lambda car: None  # the piece it's on, None = can't tell
         self.total_laps = 0
         self.countdown = 0
         self.entries: dict[str, Entry] = {}
@@ -187,6 +191,11 @@ class Race:
                     e.dns = True
                 elif e.car.off_track:
                     self._out_of_grid(e, f"{e.car.name} isn't on the track: it sits this one out")
+                elif e.stopping_since is not None and time.monotonic() - e.stopping_since > s.stall_seconds:
+                    # Braking for the line is a slow crawl, and dirty wheels or a
+                    # bumpy track can stop a car short of it. Give it a push.
+                    e.stopping_since = time.monotonic()
+                    self._drive_on(e)
             waiting = [e for e in self.entries.values() if not e.dns]
             if any(e.lane is None for e in waiting) and (
                 all(e.car.calibrated for e in waiting) or time.monotonic() - started > s.lane_assign_seconds
@@ -236,25 +245,52 @@ class Race:
             e.lane_sent_at = now
             self._spawn(car.go_to_lane(e.lane))
             return
-        settled = e.lane_sent_at is not None and now - e.lane_sent_at > self.settings.lane_settle_seconds
         # The line is the joint at the end of piece 34. Ask the car to brake
         # itself there, but only from the first half of 34: any later and the
         # request could miss the line. A car that isn't in its lane yet, or
         # was asked too late, goes round again.
-        if (piece == protocol.PIECE_FINISH and e.stopping_since is None and settled and car.in_lane
-                and car.location is not None and car.location % 2 == 0):
+        if piece == protocol.PIECE_FINISH and car.location is not None and car.location % 2 == 0:
+            self._stop_on_line(e, now)
+
+    def _stop_on_line(self, e: Entry, now: float) -> None:
+        """The car is on the first half of piece 34: brake at the line, if it's ready to."""
+        settled = e.lane_sent_at is not None and now - e.lane_sent_at > self.settings.lane_settle_seconds
+        if e.stopping_since is None and settled and e.car.in_lane:
             e.stopping_since = now
-            self._spawn(car.stop_at_next_joint())
+            self._spawn(e.car.stop_at_next_joint())
 
     def on_joint(self, car: Car, now: float) -> None:
         """The car rolled over a joint between two pieces."""
         e = self.entries.get(car.id)
-        if e is None or self.phase != GRID or e.gridded or e.dns or e.stopping_since is None:
+        if e is None or self.phase != GRID or e.gridded or e.dns:
+            return
+        piece = self.map_piece(car)
+        if e.stopping_since is not None and piece not in (None, protocol.PIECE_START):
+            # The map was a joint ahead of the car, so it braked too early: drive on.
+            e.stopping_since = None
+            self._drive_on(e)
+        if e.stopping_since is None:
+            # Cars often miss the one code on 34 that's early enough to brake
+            # for, and going round again takes a whole lap. The map knows too.
+            if piece == protocol.PIECE_FINISH:
+                self._spawn(self._stop_on_line_soon(e))
             return
         # On the line. The car is already braking; this makes the stop stick.
         e.gridded = True
         car.set_speed(0, 2500)
         self.emit({"kind": "gridded", "carId": car.id})
+
+    def _drive_on(self, e: Entry) -> None:
+        """Get a car going that braked by itself. Sent straight to the car:
+        set_speed() skips a speed it was already told."""
+        self._spawn(e.car.send(protocol.set_speed(self.settings.grid_speed, 800)))
+
+    async def _stop_on_line_soon(self, e: Entry) -> None:
+        """Just rolled onto piece 34. Asked right away, the car would crawl the
+        whole piece and might stall, so wait until about where the code is."""
+        await asyncio.sleep(self.settings.line_ask_mm / self.settings.grid_speed)
+        if self.phase == GRID and not e.gridded and not e.dns and self.map_piece(e.car) == protocol.PIECE_FINISH:
+            self._stop_on_line(e, time.monotonic())
 
     async def _countdown(self) -> None:
         await self._set_phase(COUNTDOWN)

@@ -190,6 +190,62 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
         for w in (ws, dash):
             await w.close()
 
+    async def test_a_car_that_never_reads_the_last_piece_still_stops_on_the_line(self):
+        self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")
+        ws, car_id = await self.join("pa", "Ana", 0)
+        car = self.hub.cars[car_id]
+        report = car._report_position
+        car._report_position = lambda: SIM_LAYOUT[car._piece_idx][0] != protocol.PIECE_FINISH and report()
+        dash = await self.client.ws_connect("/ws")
+        await dash.send_json({"type": "hello", "role": "dashboard"})
+        await dash.send_json({"type": "raceStart", "laps": 1})
+        await self.wait_event(dash, "countdown", 25)
+        self.assertEqual(car._piece_idx, 0)
+        self.assertLess(car._dist, 40)
+        await dash.send_json({"type": "stopAll"})
+        for w in (ws, dash):
+            await w.close()
+
+    async def test_a_car_that_stalls_just_before_the_line_gets_a_push(self):
+        ws, car_id = await self.join("pa", "Ana", 0)
+        car = self.hub.cars[car_id]
+        send = car.send
+
+        async def stalls(data):
+            if data[1] == protocol.Msg.STOP_ON_TRANSITION:
+                car._v = car._v_target = 0  # stuck on the carpet
+            else:
+                await send(data)
+
+        car.send = stalls
+        dash = await self.client.ws_connect("/ws")
+        await dash.send_json({"type": "hello", "role": "dashboard"})
+        await dash.send_json({"type": "raceStart", "laps": 1})
+        await self.wait_event(dash, "countdown", 25)
+        self.assertEqual(car._piece_idx, 0)
+        self.assertLess(car._dist, 250)
+        await dash.send_json({"type": "stopAll"})
+        for w in (ws, dash):
+            await w.close()
+
+    async def test_a_car_that_braked_a_joint_too_early_drives_on_to_the_line(self):
+        car = FakeCar(offset=LANE_OFFSETS[1])
+        car.lane, car.true_offset = 1, LANE_OFFSETS[1]
+        race = Race(lambda e: None, RaceSettings(line_ask_mm=10))
+        race.phase = "grid"
+        entry = race.entries[car.id] = Entry(car, "Ana", lane=1, lane_sent_at=1.0, stopping_since=9.0)
+        race.map_piece = lambda c: protocol.PIECE_FINISH  # only now on the last piece
+        race.on_joint(car, 10.0)
+        self.assertFalse(entry.gridded)
+        self.assertIsNone(entry.stopping_since)
+        await asyncio.sleep(0.1)
+        self.assertIn(protocol.set_speed(race.settings.grid_speed, 800), car.sent)
+        self.assertIsNotNone(entry.stopping_since)  # asked again, for the right joint
+        race.map_piece = lambda c: protocol.PIECE_START
+        race.on_joint(car, 11.0)
+        self.assertTrue(entry.gridded)
+        self.assertEqual(car.target_speed, 0)
+
     async def test_one_misread_code_does_not_turn_a_car_that_is_lining_up(self):
         car = FakeCar()
         turns = []

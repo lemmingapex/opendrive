@@ -99,6 +99,7 @@ class Hub:
         self.race.on_phase = self._on_race_phase
         self.race.blocked_lanes = self.blocked_lanes
         self.race.driving_backwards = self._driving_backwards
+        self.race.map_piece = self._map_piece
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -290,6 +291,11 @@ class Hub:
         """The map says the car is going the wrong way round (False if it can't tell)."""
         tracker = self.trackers[car.id]
         return tracker.located and tracker.backwards
+
+    def _map_piece(self, car: Car) -> int | None:
+        """The piece the map says a car is on, driving forwards (None if it can't tell)."""
+        tracker = self.trackers[car.id]
+        return tracker.map.pieces[tracker.index].id if tracker.located and not tracker.backwards else None
 
     def blocked_lanes(self) -> set[int]:
         """Lanes with a dead car in them, as seen by a car driving forwards."""
