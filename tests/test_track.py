@@ -206,6 +206,30 @@ class TrackerTests(unittest.TestCase):
                 lines += [e for e in tracker.on_position(self.track.pieces[3].id, False, k + 0.1) if e["kind"] == "line"]
         self.assertEqual([(e["at"], e["valid"], e["after"]) for e in lines], [(n, True, 3), (2 * n, True, 3)])
 
+    def test_laps_driven_without_reading_any_code_all_count_later(self):
+        # Groundshock, with bad grip after a bump: over two laps without a code, then one just before the line.
+        n, last = len(self.track), self.track.pieces[-1].id
+        tracker = CarTracker(self.track)
+        tracker.index, tracker.steps, tracker._last_seen = 0, 0, 33
+        for k in range(1, 3 * n):
+            self.assertEqual([e["kind"] for e in tracker.on_transition(float(k))], ["step"])
+        lines = [e for e in tracker.on_position(last, False, 3 * n - 0.5) if e["kind"] == "line"]
+        self.assertEqual([(e["at"], e["valid"]) for e in lines], [(n, True), (2 * n, True)])
+        self.assertEqual(tracker.steps, n - 1)
+
+    def test_a_joint_too_many_before_the_line_is_not_a_crossing(self):
+        tracker = CarTracker(self.track)
+        n = len(self.track)
+        tracker.index, tracker.steps, tracker._last_seen = 0, 0, 33
+        for k in range(1, n + 1):
+            tracker.on_transition(float(k))  # one of these was only a bump
+        self.assertEqual(tracker.index, 0)
+        events = tracker.on_position(self.track.pieces[-1].id, False, n + 0.1)
+        self.assertEqual([e["kind"] for e in events], ["step"])
+        tracker.on_transition(n + 0.5)
+        events = tracker.on_position(33, False, n + 0.6)
+        self.assertEqual([(e["at"], e["valid"]) for e in events if e["kind"] == "line"], [(n + 0.5, True)])
+
     def test_setting_off_from_the_line_is_not_a_crossing(self):
         for track in (None, self.track):
             tracker = CarTracker(track)

@@ -343,7 +343,7 @@ class CarTracker:
         self.map = track
         self.index: int | None = None
         self.steps: int | None = None  # net pieces driven since the line (None = unknown)
-        self._pending_line: tuple[float, int | None] | None = None
+        self._pending_lines: list[tuple[float, int | None]] = []  # crossings (time, steps) no code has confirmed yet
         if self.mapped:
             self._resume_from_recording()
 
@@ -383,7 +383,7 @@ class CarTracker:
 
     def mark_start(self) -> None:
         """Race start: the car is on the grid, so a full lap is needed from here."""
-        self._pending_line = None
+        self._pending_lines = []
         self.steps = 0 if self.located and self.index == 0 else None
         # It's standing on the line: its first report there isn't a crossing.
         self._prev_seen, self._last_seen = protocol.PIECE_FINISH, protocol.PIECE_START
@@ -397,7 +397,7 @@ class CarTracker:
         if self.located:
             self._travelled = max(0.0, self.map.pieces[self.index].length - self._travelled)
         self.backwards = not self.backwards
-        self._pending_line = None
+        self._pending_lines = []
 
     def on_position(self, piece: int, read_backwards: bool, now: float) -> list[dict]:
         self.recorder.position(piece, read_backwards)
@@ -434,21 +434,36 @@ class CarTracker:
         if self.index is not None:
             self.backwards = read_backwards != self.map.pieces[self.index].flipped
 
-        if self._pending_line is not None:
-            at, steps = self._pending_line
-            self._pending_line = None
-            # Any piece past the line will do: at speed, a car may read nothing for several pieces.
-            if not self.backwards and self.index is not None and self.index < len(self.map) - 1:
-                valid = None if steps is None else steps >= len(self.map) - 1
-                events.append({"kind": "line", "at": at, "valid": valid, "after": self.index})
-                if self.steps is not None and steps is not None:
-                    self.steps -= steps
-                else:
-                    self.steps = self.index
+        if self._pending_lines:
+            events += self._confirm_lines()
         elif not was_located and self.index == 0 and new_piece and not self.backwards:
             # Located by the start piece itself: count the crossing, unverified.
             events.append({"kind": "line", "at": now, "valid": None, "after": 0})
             self.steps = 0
+        return events
+
+    def _confirm_lines(self) -> list[dict]:
+        """A code was read: now it's sure whether the car really crossed the line.
+
+        At speed, or with bad grip, a car may read nothing for several pieces,
+        sometimes for more than a lap. So this can be about more than one crossing.
+        """
+        pending, self._pending_lines = self._pending_lines, []
+        if self.backwards or self.index is None:
+            return []
+        n, events, line = len(self.map), [], 0  # line = steps at the last crossing
+        for k, (at, steps) in enumerate(pending):
+            if self.steps is None or steps is None:
+                if self.index == n - 1:
+                    continue  # more likely still before the line
+                valid = None
+            elif steps > self.steps:
+                break  # the code says the car is further back: it hasn't crossed yet
+            else:
+                valid, line = steps - line >= n - 1, steps
+            events.append({"kind": "line", "at": at, "valid": valid, "after": self.index if k == len(pending) - 1 else 0})
+        if events:
+            self.steps = self.index if self.steps is None else self.steps - line
         return events
 
     def on_transition(self, now: float, left_cm: int | None = None, right_cm: int | None = None) -> list[dict]:
@@ -463,9 +478,9 @@ class CarTracker:
         if self.steps is not None:
             self.steps += step
         if step == 1 and self.index == 0:
-            self._pending_line = (now, self.steps)
+            self._pending_lines.append((now, self.steps))
         elif step != 1:
-            self._pending_line = None
+            self._pending_lines = []
         return [{"kind": "step", "delta": step}]
 
     def _locate(self, piece: int, read_backwards: bool) -> int | None:
