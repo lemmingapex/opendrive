@@ -135,6 +135,63 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hub.race.phase, "idle")
         await dash.close()
 
+    async def test_a_stuck_car_is_pushed_and_then_left_out(self):
+        self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")
+        race, cars = self.hub.race, list(self.hub.cars.values())
+        race.settings = RaceSettings(grid_speed=700, stuck_seconds=2.0, give_up_seconds=5.0)
+        while not all(c.connected for c in cars):
+            await asyncio.sleep(0.05)
+        stuck, sent = cars[0], []
+
+        async def nothing_happens(data):
+            sent.append(data)
+
+        stuck.send = nothing_happens
+        self.hub.line_up()
+        began = time.monotonic()
+        while race.phase != "idle":
+            self.assertLess(time.monotonic() - began, 15)
+            await asyncio.sleep(0.05)
+        self.assertEqual(set(race._parked), {c.id for c in cars[1:]})
+        self.assertGreaterEqual(sent.count(protocol.set_speed(700, 800)), 2)  # set off, then a push
+
+    async def test_line_up_brings_every_car_and_a_race_then_starts_right_away(self):
+        self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")
+        ws, car_a = await self.join("pa", "Ana", 0)
+        ana = Driver(ws)
+        dash = await self.client.ws_connect("/ws")
+        await dash.send_json({"type": "hello", "role": "dashboard"})
+        cars = list(self.hub.cars.values())
+        try:
+            await dash.send_json({"type": "lineUp"})
+            await self.wait_event(dash, "gridded", 20)
+            while self.hub.race.phase != "idle":
+                await asyncio.sleep(0.05)
+            self.assertEqual(len(self.hub.race._parked), 3)  # the ones without a driver too
+            self.assertEqual(len({c.lane for c in cars}), 3)
+            self.assertEqual([c.target_speed for c in cars], [0, 0, 0])
+            await asyncio.sleep(0.5)
+
+            began = time.monotonic()
+            await dash.send_json({"type": "raceStart", "laps": 1})
+            await self.wait_event(dash, "go", 5)
+            self.assertLess(time.monotonic() - began, 2.5)  # just the lights: nobody goes round again
+            await self.hub.stop_all()
+
+            # One car moved: it has to go round, keeping clear of the parked ones.
+            await asyncio.sleep(0.6)  # until the phone has let go of the throttle
+            ana.throttle = 0.5
+            await asyncio.sleep(1)
+            ana.throttle = 0.0
+            await asyncio.sleep(0.5)
+            self.assertEqual(set(self.hub.race._parked_lanes()), {c.id for c in cars} - {car_a})
+            await dash.send_json({"type": "raceStart", "laps": 1})
+            await self.wait_event(dash, "go", 20)
+            self.assertNotIn(self.hub.cars[car_a].lane, [c.lane for c in cars if c.id != car_a])
+        finally:
+            ana.close()
+            await dash.close()
+
     async def test_race_on_a_mapped_track_has_gaps_and_checked_laps(self):
         self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")
         ws_a, car_a = await self.join("pa", "Ana", 0)

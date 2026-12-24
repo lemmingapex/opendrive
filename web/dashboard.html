@@ -26,18 +26,29 @@
             <option>10</option>
           </select>
         </label>
+        <label id="race-bots-box">Bots
+          <select id="race-bots">
+            <option value="0" selected>None</option>
+            <option>1</option>
+            <option>2</option>
+            <option>3</option>
+          </select>
+        </label>
+        <label id="race-skill-box" hidden>Skill
+          <select id="race-skill">
+            <option value="easy">Easy</option>
+            <option value="medium" selected>Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+        </label>
         <button id="race-start" class="go">Start race</button>
+        <button id="line-up" title="Every car on the track drives to the start line and stops there">Line up</button>
         <button id="race-again" class="go" hidden>Race again</button>
         <button id="race-free" hidden>Free drive</button>
         <button id="race-abort" hidden>Abort race</button>
       </div>
       <label class="pick-speed">Speed
-        <select id="speed-level">
-          <option value="chill">Chill</option>
-          <option value="normal">Normal</option>
-          <option value="fast">Fast</option>
-          <option value="insane">Insane</option>
-        </select>
+        <select id="speed-level"></select>
       </label>
       <button id="sound" aria-label="Sound">🔇</button>
       <button id="scan">Scan for cars</button>

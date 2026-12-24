@@ -292,14 +292,14 @@ class Battle:
         grown = s.sudden_death_reach * (now - self._sudden_death_at) if self.sudden_death else 0.0
         return s.blaster_range + grown
 
-    def _in_sights(self, f: Fighter, now: float) -> Fighter | None:
+    def in_sights(self, car_id: str, now: float) -> Fighter | None:
         """Who a blaster shot would hit right now: the nearest car ahead, at most a lane over."""
-        me, reach = self.spots.get(f.car_id), self.blaster_range(now)
+        f, me, reach = self.fighters[car_id], self.spots.get(car_id), self.blaster_range(now)
         return next((o for d, o, spot in self._targets(f, now) if d <= reach and abs(spot.lane - me.lane) <= 1), None)
 
     def _fire_blaster(self, f: Fighter, me: Spot, now: float) -> None:
         s = self.settings
-        target = self._in_sights(f, now)
+        target = self.in_sights(f.car_id, now)
         self.emit({"kind": "shot", "weapon": "blaster", "carId": f.car_id, "target": target.car_id if target else None})
         if target and self._hit(target, f.car_id, "blaster", s.blaster_damage, now):
             target.slow_until = now + s.blaster_slow_seconds
@@ -423,7 +423,7 @@ class Battle:
 
     def fighter_snapshot(self, car_id: str, now: float) -> dict:
         f = self.fighters[car_id]
-        aim = self._in_sights(f, now) if f.fighting else None
+        aim = self.in_sights(car_id, now) if f.fighting else None
         return {
             "aim": aim.driver if aim else None,
             "hp": max(0, f.hp),

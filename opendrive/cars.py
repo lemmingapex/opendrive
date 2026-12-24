@@ -123,6 +123,10 @@ class Car:
         self._out_of_lane_reads = 0
         self.target_speed = 0
         self.driving_since: float | None = None  # when it last set off (None = stopped)
+        self.moved_at = 0.0  # last sign that it's rolling: a track code or a joint
+        self._speed_guess = 0.0  # see speed_now()
+        self._speed_guess_at = 0.0
+        self.trips = 0  # times it set off, turned round or reconnected: same number = it hasn't moved
         self._lane_boost_until = 0.0  # sped up for a lane change until then
         self._lane_cmd = 0  # counts lane commands, so a delayed one can tell it's outdated
         self._lane_pending = False  # a lane was picked while standing still
@@ -169,6 +173,7 @@ class Car:
             raise
         self.target_speed = 0
         self.driving_since = None
+        self.trips += 1
         self._forget_lane()
         self.calibrated = False
         self._tasks = [
@@ -222,6 +227,7 @@ class Car:
             self.driving_since = None
         elif not was:
             self.driving_since = time.monotonic()
+            self.trips += 1
         if accel_mm_s2:
             self._accel = int(accel_mm_s2)
         self._speed_wake.set()
@@ -241,6 +247,18 @@ class Car:
                 except Exception as e:
                     log.warning("%s: speed command failed: %s", self.name, e)
             await asyncio.sleep(SPEED_COMMAND_INTERVAL)
+
+    def speed_now(self, now: float) -> float:
+        """About how fast it's going now. Cars only say so when they read a
+        track code, and in fast curves they often read none for a second. So
+        start from what it last said, and follow the speed it was told since.
+        """
+        if not self.target_speed:
+            return 0.0
+        step = self._accel * max(0.0, now - self._speed_guess_at)
+        self._speed_guess += max(-step, min(step, self._speed_now() - self._speed_guess))
+        self._speed_guess_at = max(now, self._speed_guess_at)
+        return self._speed_guess
 
     def _speed_now(self) -> int:
         if self.target_speed and time.monotonic() < self._lane_boost_until:
@@ -313,6 +331,7 @@ class Car:
     async def u_turn(self) -> None:
         """Turn round. Not reliable: real cars sometimes spin a full circle and
         carry on the way they were going, so check the next track codes."""
+        self.trips += 1
         self._forget_lane()  # left and right just swapped
         self._last_lane_cmd_at = time.monotonic()  # let the turn finish before reading lanes again
         self.flags ^= protocol.PARSEFLAG_REVERSE_PARSING  # until the next code says which way it really faces
@@ -362,11 +381,14 @@ class Car:
     def handle_message(self, data: bytes) -> None:
         msg = protocol.decode(data)
         kind = msg["type"]
+        if kind in ("position", "transition"):
+            self.moved_at = time.monotonic()
         if kind == "position":
             self.piece = msg["piece"]
             self.location = msg["location"]
             self.offset = msg["offset"]
             self.speed = msg["speed"]
+            self._speed_guess, self._speed_guess_at = float(self.speed), time.monotonic()
             self.flags = msg["flags"]
             self.delocalized = False
             self.on_track = True  # it just read a track code

@@ -51,6 +51,8 @@ class RaceSettings:
     grid_timeout: float = 75.0  # room for a few laps of a big track; cars not on the grid by then don't start
     line_ask_mm: float = 220.0  # this far onto piece 34, ask a car that missed its code to brake at the line
     stall_seconds: float = 3.0  # asked to brake, but no line by now: it stalled on the way
+    stuck_seconds: float = 5.0  # no sign of moving while lining up: push it...
+    give_up_seconds: float = 12.0  # ...and after this long, start without it
     uturn_seconds: float = 1.5  # after a U-turn, the track codes tell by now whether it worked
     lane_settle_seconds: float = 1.5  # a lane change (and its speed-up) must finish before stopping on the grid
     lane_assign_seconds: float = 3.0  # wait this long for every car to know its lane before assigning grid lanes
@@ -73,6 +75,7 @@ class Entry:
     dns: bool = False  # did not start
     lane_sent_at: float | None = None
     stopping_since: float | None = None  # asked to brake on the line
+    pushed_at: float = 0.0  # it seemed stuck
     last_uturn_at: float = 0.0
     wrong_way_reads: int = 0  # track codes in a row, while lining up, that say it's facing backwards
     jump_start: bool = False
@@ -95,6 +98,7 @@ class Race:
         self.mode = RACE
         self.battle: Battle | None = None
         self.blocked_lanes: Callable[[], set[int]] = set  # lanes with a dead car standing in them
+        self.cars: Callable[[], dict[str, Car]] = dict  # every car the hub knows
         # What the map says about a car (the hub knows):
         self.driving_backwards: Callable[[Car], bool] = lambda car: False
         self.map_piece: Callable[[Car], int | None] = lambda car: None  # the piece it's on, None = can't tell
@@ -104,6 +108,8 @@ class Race:
         self.go_at: float | None = None
         self.results: list[dict] = []
         self.on_phase: Callable[[str], Awaitable[None]] | None = None
+        self.only_line_up = False  # drive to the line, then stop there: no race
+        self._parked: dict[str, tuple[int, int]] = {}  # cars left standing on the line -> lane, car.trips
         self._task: asyncio.Task | None = None
         self._spawned: set[asyncio.Task] = set()
 
@@ -116,10 +122,11 @@ class Race:
 
     # -- control ---------------------------------------------------------------
 
-    def start(self, entrants: list[tuple[Car, str]], laps: int, mode: str = RACE) -> None:
+    def start(self, entrants: list[tuple[Car, str]], laps: int, mode: str = RACE, only_line_up: bool = False) -> None:
         if self.active:
             raise RuntimeError("a race is already running")
         self.mode = mode
+        self.only_line_up = only_line_up
         self.battle = None
         self.total_laps = 0 if mode == LAST else laps
         self.entries = {car.id: Entry(car, driver) for car, driver in entrants}
@@ -152,6 +159,9 @@ class Race:
     async def _run(self) -> None:
         try:
             await self._grid()
+            if self.only_line_up:
+                await self._set_phase(IDLE)
+                return
             await self._countdown()
             await self._racing()
             await self._finish()
@@ -176,7 +186,17 @@ class Race:
     async def _grid(self) -> None:
         await self._set_phase(GRID)
         s = self.settings
+        parked = self._parked_lanes()
+        others = {lane for car_id, lane in parked.items() if car_id not in self.entries}  # they stay where they are
+        if all(car_id in parked for car_id in self.entries):
+            # Nobody moved since the last line-up. (If only some did, all go
+            # round again: the others would be standing in the way.)
+            for car_id, e in self.entries.items():
+                e.lane, e.gridded = parked[car_id], True
+                self.emit({"kind": "gridded", "carId": car_id})
         for e in self.entries.values():
+            if e.gridded:
+                continue
             if e.car.on_charger:
                 self._out_of_grid(e, f"{e.car.name} is on its charger: it sits this one out")
             else:
@@ -196,11 +216,13 @@ class Race:
                     # bumpy track can stop a car short of it. Give it a push.
                     e.stopping_since = time.monotonic()
                     self._drive_on(e)
+                else:
+                    self._help_if_stuck(e, time.monotonic(), started)
             waiting = [e for e in self.entries.values() if not e.dns]
             if any(e.lane is None for e in waiting) and (
                 all(e.car.calibrated for e in waiting) or time.monotonic() - started > s.lane_assign_seconds
             ):
-                lanes = assign_lanes([e.car for e in waiting], self.blocked_lanes())
+                lanes = assign_lanes([e.car for e in waiting], self.blocked_lanes() | others)
                 for e in waiting:
                     e.lane = lanes[e.car.id]
             if all(e.gridded or e.dns for e in self.entries.values()):
@@ -211,10 +233,29 @@ class Race:
                 e.dns = True
                 e.car.set_speed(0, 2500)
                 self.emit({"kind": "info", "text": f"{e.car.name} didn't make it to the grid"})
+        self._parked = {car_id: (e.lane, e.car.trips) for car_id, e in self.entries.items() if e.gridded} | {
+            car_id: self._parked[car_id] for car_id in parked if car_id not in self.entries}
         if not any(e.gridded for e in self.entries.values()):
-            raise RaceAborted("No cars made it to the grid: race cancelled")
+            raise RaceAborted("No cars made it to the line" if self.only_line_up else
+                              "No cars made it to the grid: race cancelled")
         if self.mode == LAST and len(self._racers()) < 2:
             raise RaceAborted("Last car standing needs at least two cars on the grid")
+
+    def _help_if_stuck(self, e: Entry, now: float, started: float) -> None:
+        """One car stuck against something mustn't keep everybody waiting."""
+        still_for = now - max(started, e.car.moved_at)
+        if still_for > self.settings.give_up_seconds:
+            self._out_of_grid(e, f"{e.car.name} is stuck: it sits this one out")
+        elif still_for > self.settings.stuck_seconds and now - e.pushed_at > self.settings.stuck_seconds:
+            e.pushed_at = now
+            self._drive_on(e)
+
+    def _parked_lanes(self) -> dict[str, int]:
+        """Cars still standing on the line where a line-up left them, and their lanes."""
+        cars = self.cars()
+        return {car_id: lane for car_id, (lane, trips) in self._parked.items()
+                if (car := cars.get(car_id)) and car.connected and car.trips == trips
+                and not car.target_speed and not car.delocalized and not car.on_charger}
 
     def _out_of_grid(self, e: Entry, text: str) -> None:
         e.dns = True
@@ -535,6 +576,7 @@ class Race:
             "phase": self.phase,
             "mode": self.mode,
             "modeName": MODES[self.mode],
+            "onlyLineUp": self.only_line_up,
             "battle": self.battle.snapshot() if self.battle and self.phase == RACING else None,
             "laps": self.total_laps,
             "countdown": self.countdown,

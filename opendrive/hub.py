@@ -8,16 +8,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import protocol
+from .bots import MAX_BOTS, NAMES, SKILLS, BotDriver, View
 from .cars import LANE_OFFSETS, BleCar, Car, assign_lanes, nearest_lane, pick_color
-from .driving import Spot, curve_limit, curve_speed, track_lane, traffic_limit
+from .driving import Spot, curve_plan, curve_speed, lane_change_accel, track_lane, traffic_limit
 from .protocol import Effect
 from .race import LapCounter
-from .racing import COUNTDOWN, GRID, LAST, MODES, RACE, RACING, RESULTS, Race, RaceSettings
+from .racing import COUNTDOWN, GRID, IDLE, LAST, MODES, RACE, RACING, RESULTS, Race, RaceSettings
 from .records import HANDICAPS, Records, track_key
 from .track import CarTracker, TrackMap, load_map, map_from_laps, save_map
 
@@ -31,9 +33,11 @@ SPEED_LEVELS = {"chill": 700, "normal": 1000, "fast": 1400, "insane": 1800}
 class Settings:
     max_speed: int = 1000  # mm/s at full throttle
     min_speed: int = 300  # mm/s at the bottom of the slider (at 265 real cars ignore lane changes)
-    curve_speed: int = 1000  # mm/s that's safe in the middle of a curve; the hub brakes for curves on a mapped track
-    accel: int = 1200  # mm/s^2 when speeding up
-    brake: int = 2500  # mm/s^2 when slowing down
+    curve_speed: int = 850  # mm/s in the middle of a curve: about as fast as real cars go round without fishtailing
+    insane_curve_speed: int = 1000  # at the Insane speed level they may slide
+    accel: int = 1500  # mm/s^2 when speeding up
+    curve_brake: int = 1500  # mm/s^2 when slowing down for a curve: gentle, or the back slides out
+    brake: int = 2500  # mm/s^2 when stopping, or for something in the way
     lane_h_speed: int = 600
     lane_h_accel: int = 6000
     flip_lanes: bool = False  # set if the lane buttons move the car the wrong way
@@ -63,8 +67,16 @@ class Player:
     throttle: float = 0.0
     last_input: float = 0.0
     disconnected_at: float | None = None
-    guest: bool = False  # test drivers: keep them out of the records
+    guest: bool = False  # bots and test drivers: keep them out of the records
+    bot: BotDriver | None = None
     ignore_input_until: float = 0.0  # after a forced stop, drop in-flight throttle
+
+
+class NoPhone:
+    """What a bot has instead of a phone: nobody reads the messages."""
+
+    async def send(self, message: dict) -> None:
+        pass
 
 
 class Hub:
@@ -97,6 +109,7 @@ class Hub:
         self.race.blocked_lanes = self.blocked_lanes
         self.race.driving_backwards = self._driving_backwards
         self.race.map_piece = self._map_piece
+        self.race.cars = lambda: self.cars
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -376,46 +389,54 @@ class Hub:
         if not car or not car.connected:
             return
         s = self.settings
-        speed = self._allowed_speed(player, car)
-        if speed and car.target_speed and abs(speed - car.target_speed) < 12:
-            return  # not worth a radio message
+        speed, brake = self._allowed_speed(player, car)
+        if speed and car.target_speed and abs(speed - car.target_speed) < 20:
+            return  # not worth a radio message, and every one is a small jerk
         if speed != car.target_speed:
-            accel = s.accel * max(1.0, s.max_speed / 1000)
-            car.set_speed(speed, round(accel) if speed > car.target_speed else s.brake)
+            car.set_speed(speed, s.accel if speed > car.target_speed else brake)
 
-    def _allowed_speed(self, player: Player, car: Car) -> int:
-        """What the driver asks for, minus what the battle, the next curve and traffic take away."""
+    def _allowed_speed(self, player: Player, car: Car) -> tuple[int, int]:
+        """What the driver asks for, minus what the battle, the next curve and traffic take away.
+        And how hard to brake, if that's slower than now."""
         s = self.settings
+        in_curves = s.insane_curve_speed if s.max_speed >= SPEED_LEVELS["insane"] else s.curve_speed
         t = max(0.0, min(1.0, player.throttle))
         if t < 0.02:
-            return 0
+            return 0, s.brake
         if car.off_track:
-            return s.min_speed  # racing its wheels on the carpet only makes them dirty; this is enough to find the track again
+            return s.min_speed, s.brake  # racing its wheels on the carpet only makes them dirty; this is enough to find the track again
         top = max(s.min_speed, s.max_speed * self.records.handicaps.get(car.id, 100) / 100)
         speed = s.min_speed + t * (top - s.min_speed)
         if self.race.battle and self.race.phase == RACING:
             factor, cap = self.race.battle.speed_effect(car.id, time.monotonic())
             speed = min(speed * factor, cap if cap is not None else speed * factor)
         spot = self.spots.get(car.id)
+        brake = s.brake
         if spot is None:  # no map, or lost: any curve could be next
-            limit = curve_speed(1, len(LANE_OFFSETS) - 1, s.curve_speed)
+            speed = min(speed, curve_speed(1, len(LANE_OFFSETS) - 1, in_curves))
         else:
             others = [o for cid, o in self.spots.items() if cid != car.id]
-            limit = min(curve_limit(self.track, spot, s.curve_speed, s.brake * 0.7),
-                        traffic_limit(spot, others, self.track.lap_mm))
+            planned, curve_brake = curve_plan(self.track, spot, speed, in_curves, s.accel, s.curve_brake)
+            if planned < speed:
+                speed, brake = planned, min(s.brake, curve_brake)
+            traffic = traffic_limit(spot, others, self.track.lap_mm)
+            if traffic < speed:
+                speed, brake = traffic, s.brake
         # Never below the crawl speed: a slower car can't steer out of the way.
-        return round(max(s.min_speed, min(speed, limit)))
+        return round(max(s.min_speed, speed)), round(brake)
 
     def _update_spots(self, now: float) -> None:
         self.spots = {}
         for car in self.cars.values():
             tracker = self.trackers[car.id]
-            speed = car.speed if car.target_speed else 0
+            speed = car.speed_now(now)
+            lane = track_lane(car.lane if car.lane is not None else nearest_lane(car.offset or 0.0), tracker.backwards)
+            tracker.lane_offset = LANE_OFFSETS[lane]
             mm = tracker.mm(now, speed)
+            car.lane_h_accel = lane_change_accel(self.track, mm, speed, self.settings.lane_h_accel)
             if mm is None or not car.connected or car.delocalized or car.off_track:
                 continue
-            lane = car.lane if car.lane is not None else nearest_lane(car.offset or 0.0)
-            self.spots[car.id] = Spot(mm, track_lane(lane, tracker.backwards), not tracker.backwards, speed)
+            self.spots[car.id] = Spot(mm, lane, not tracker.backwards, speed)
 
     async def _drive_loop(self) -> None:
         """20x a second: follow the cars, run the battle, and keep every speed right."""
@@ -436,6 +457,7 @@ class Hub:
                             and not self._mapping_car(player.car_id) and not self.race.locked(player.car_id, now)):
                         self._apply_throttle(player)
                 self._stop_driverless_cars()
+                self._drive_bots(now)  # last: a mistake in there mustn't touch anybody else's car
             except Exception:
                 log.exception("Drive loop error")
 
@@ -475,12 +497,16 @@ class Hub:
             return
 
         if kind == "raceStart":
-            await self.start_race(msg.get("laps", 5), str(msg.get("mode", RACE)))
+            await self.start_race(msg.get("laps", 5), str(msg.get("mode", RACE)), msg.get("bots", 0), str(msg.get("skill")))
+            return
+        if kind == "lineUp":
+            self.line_up()
             return
         if kind == "raceAbort":
             if self.race.active:
+                what = "Line-up stopped" if self.race.only_line_up else "Race aborted"
                 await self.stop_all()
-                self.info("Race aborted")
+                self.info(what)
             return
         if kind == "raceEnd":
             self.race.end()
@@ -527,23 +553,14 @@ class Hub:
         now = time.monotonic()
 
         if kind == "fire":
-            if player.car_id and self.race.battle and self.race.phase == RACING and not self.race.locked(player.car_id, now):
-                self.race.battle.action(player.car_id, str(msg.get("weapon")), now, msg.get("on", True) is not False)
+            self._fire(player, str(msg.get("weapon")), now, msg.get("on", True) is not False)
             return
         if kind == "input":
-            player.last_input = now
-            if now < player.ignore_input_until:
-                return
             try:
                 throttle = float(msg.get("throttle", 0))
             except (TypeError, ValueError):
                 throttle = 0.0
-            player.throttle = throttle if 0.0 <= throttle <= 1.0 else 0.0  # also rejects NaN
-            if player.car_id and self._mapping_car(player.car_id):
-                return  # the hub is driving this car round the mapping lap
-            if player.car_id and not self.race.allow_throttle(player.car_id, player.throttle, now):
-                return  # the race controls this car right now (grid, countdown, penalty)
-            self._apply_throttle(player)
+            self._set_throttle(player, throttle, now)
             return
         if kind == "claim":
             await self._claim(player, str(msg.get("carId", "")))
@@ -572,6 +589,21 @@ class Hub:
         except Exception as e:
             log.warning("%s: command %s failed: %s", car.name, kind, e)
         self._dirty = True
+
+    def _set_throttle(self, player: Player, throttle: float, now: float) -> None:
+        player.last_input = now
+        if now < player.ignore_input_until:
+            return
+        player.throttle = throttle if 0.0 <= throttle <= 1.0 else 0.0  # also rejects NaN
+        if player.car_id and self._mapping_car(player.car_id):
+            return  # the hub is driving this car round the mapping lap
+        if player.car_id and not self.race.allow_throttle(player.car_id, player.throttle, now):
+            return  # the race controls this car right now (grid, countdown, penalty)
+        self._apply_throttle(player)
+
+    def _fire(self, player: Player, weapon: str, now: float, on: bool = True) -> None:
+        if player.car_id and self.race.battle and self.race.phase == RACING and not self.race.locked(player.car_id, now):
+            self.race.battle.action(player.car_id, weapon, now, on)
 
     async def _hello(self, client, msg: dict) -> None:
         client.role = msg.get("role", "controller")
@@ -604,7 +636,9 @@ class Hub:
             await player.client.send({"type": "error", "message": "Race in progress: join the next one"})
             return
         holder = self._driver_of(car_id)
-        if holder and holder is not player:
+        if holder and holder.bot and not self.race.active:
+            self._drop_bot(holder)  # people come first
+        elif holder and holder is not player:
             await player.client.send({"type": "error", "message": f"{car.name} is taken by {holder.name}"})
             return
         self._stop_player_car(player)
@@ -617,7 +651,7 @@ class Hub:
 
     # -- race mode -------------------------------------------------------------
 
-    async def start_race(self, laps, mode: str = RACE) -> None:
+    async def start_race(self, laps, mode: str = RACE, bots=0, skill: str = "medium") -> None:
         if self.race.active:
             self.info("A race is already running")
             return
@@ -633,20 +667,114 @@ class Hub:
         if mode != RACE and (self.track is None or self.track.stale):
             self.info("Battles need the track map: press Map track first")
             return
+        self._add_bots(bots, skill)
         entrants = []
         for player in self.players.values():
             car = self.cars.get(player.car_id or "")
             if player.client and car and car.connected:
                 entrants.append((car, player.name))
         if not entrants:
-            self.info("To race, at least one player needs to pick a connected car")
+            self.info("To race, at least one player needs to pick a connected car (or add bots)")
             return
         if mode == LAST and len(entrants) < 2:
-            self.info("Last car standing needs at least two drivers")
+            self.info("Last car standing needs at least two drivers: add a bot?")
+            self._drop_bots()
             return
         self.race.start(entrants, laps, mode)
         length = "" if mode == LAST else f"{laps} lap{'s' if laps != 1 else ''}, "
         self.info(f"{MODES[mode]}: {length}{len(entrants)} car{'s' if len(entrants) != 1 else ''}. Lining up!")
+
+        idle = [c.name for c in self.cars.values() if c.connected and not c.on_charger and not c.off_track
+                and not self.race.is_entrant(c.id)]
+        if idle:
+            one = len(idle) == 1
+            self.info(f"{', '.join(idle)} {'has' if one else 'have'} no driver: "
+                      f"take {'it' if one else 'them'} off the track, or {'it is' if one else 'they are'} in the way")
+
+    def line_up(self) -> None:
+        """Bring every car on the track to the line, with or without a driver, and leave it there."""
+        if self.race.active:
+            self.info("A race is already running")
+            return
+        if self.mapping:
+            self.info("Wait for the track map to finish first")
+            return
+        self._drop_bots()
+        cars = [c for c in self.cars.values() if c.connected and not c.on_charger and not c.off_track]
+        if not cars:
+            self.info("To line up, put a connected car on the track")
+            return
+        drivers = {p.car_id: p.name for p in self.players.values() if p.client and p.car_id}
+        self.race.start([(c, drivers.get(c.id, "")) for c in cars], 0, only_line_up=True)
+
+    # -- bots --------------------------------------------------------------------
+
+    def _bots(self) -> list[Player]:
+        return [p for p in self.players.values() if p.bot]
+
+    def _add_bots(self, count, skill: str) -> None:
+        """Give cars nobody wants to bots, for one race."""
+        self._drop_bots()
+        try:
+            count = max(0, min(MAX_BOTS, int(count)))
+        except (TypeError, ValueError, OverflowError):
+            count = 0
+        free = [c for c in self.cars.values() if c.connected and not c.on_charger and not c.low_battery
+                and not c.off_track and self._driver_of(c.id) is None]
+        if count > len(free):
+            self.info(f"Only {len(free)} free car{'s' if len(free) != 1 else ''} for the bots")
+        for name, car in zip(NAMES[:count], free):
+            # A secret id, so no phone can pretend to be the bot.
+            player = Player(id=f"bot-{secrets.token_hex(8)}", name=name, client=NoPhone(), car_id=car.id, guest=True,
+                            bot=BotDriver(car.id, SKILLS.get(skill, SKILLS["medium"])))
+            self.players[player.id] = player
+        self._dirty = True
+
+    def _drop_bot(self, player: Player) -> None:
+        self._stop_player_car(player)
+        self.players.pop(player.id, None)
+        self._dirty = True
+
+    def _drop_bots(self) -> None:
+        for player in self._bots():
+            self._drop_bot(player)
+
+    def _drive_bots(self, now: float) -> None:
+        """Let every bot look at the race and press its buttons."""
+        bots = self._bots()
+        if not bots:
+            return
+        if self.race.phase == IDLE:
+            self._drop_bots()
+            return
+        # After the finish they roll on with the people still driving: a car
+        # parked on a live track gets hit.
+        people = any(p.throttle > 0 for p in self.players.values() if not p.bot)
+        for player in bots:
+            car, entry = self.cars.get(player.car_id), self.race.entries.get(player.car_id)
+            racing = self.race.phase == RACING and entry is not None and not entry.dns
+            if car is None or not car.connected or not (racing or (self.race.phase == RESULTS and people and not car.off_track)):
+                self._set_throttle(player, 0.0, now)
+                continue
+            fighter = self.race.battle.fighters.get(car.id) if self.race.battle else None
+            done = not racing or entry.finish_time is not None or (fighter is not None and fighter.out_at is not None)
+            moves = player.bot.decide(View(
+                now=now, since_go=now - (self.race.go_at or now), me=self.spots.get(car.id),
+                others=[s for cid, s in self.spots.items() if cid != car.id],
+                lap_mm=self.track.lap_mm if self.track else 0.0, blocked=self.blocked_lanes(),
+                battle=self.race.battle if racing else None, done=done))
+            self._set_throttle(player, moves.throttle, now)
+            if moves.weapon:
+                self._fire(player, moves.weapon, now)
+            if moves.uturn or moves.lane:  # on its own: a slow radio mustn't hold up the drive loop
+                asyncio.create_task(self._steer_bot(player, car, moves.lane))
+
+    async def _steer_bot(self, player: Player, car: Car, lane: int) -> None:
+        """One lane over, or (lane 0) turn round."""
+        try:
+            await (self._change_lane(player, car, lane) if lane else car.u_turn())
+        except Exception as e:
+            log.debug("%s: bot command failed: %s", car.name, e)
 
     async def _on_race_phase(self, phase: str) -> None:
         """Grid and countdown: zero every racer's throttle on their phone."""
@@ -658,7 +786,8 @@ class Hub:
         if phase == RESULTS:
             await self._record_results()
             return
-        reasons = {GRID: "Race! Your car is driving to the grid", COUNTDOWN: "Countdown! Hands off the throttle"}
+        reasons = {GRID: "Lining up: your car is driving to the start line" if self.race.only_line_up
+                   else "Race! Your car is driving to the grid", COUNTDOWN: "Countdown! Hands off the throttle"}
         if phase not in reasons:
             return
         for player in list(self.players.values()):
@@ -831,9 +960,10 @@ class Hub:
             driver = self._driver_of(car.id)
             cars.append({
                 **car.snapshot(),
-                "track": self.trackers[car.id].progress(now, car.speed if car.target_speed else 0),
+                "track": self.trackers[car.id].progress(now, car.speed_now(now)),
                 "reversed": self.trackers[car.id].backwards,
                 "driver": driver.name if driver else None,
+                "bot": bool(driver and driver.bot),
                 "driverOnline": bool(driver and driver.client),
                 "laps": laps.laps,
                 "lastLap": laps.last_lap,
@@ -848,6 +978,7 @@ class Hub:
             "sim": bool(self.settings.sim_cars),
             "joinUrl": self.join_url,
             "maxSpeed": self.settings.max_speed,
+            "speedLevels": SPEED_LEVELS,
             "speedLevel": next((k for k, v in SPEED_LEVELS.items() if v == self.settings.max_speed), None),
             "obstacles": list(self.obstacles.values()),
             "records": {"track": self.records.tracks.get(key) if key else None, "table": self.records.table(key)},

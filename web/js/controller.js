@@ -208,7 +208,8 @@ let lastPickHtml = "";
 function renderPick() {
   const html = state.cars
     .map((car) => {
-      const taken = car.driver && car.id !== myCarId;
+      const raceOn = ["grid", "countdown", "racing"].includes(state.race.phase);
+      const taken = car.driver && car.id !== myCarId && (raceOn || !car.bot); // bots give their car up after the race
       const status = car.status === "connected" ? "Ready" : car.status === "connecting" ? "Connecting…" : "Offline";
       const battery = car.lowBattery ? " · LOW BATTERY" : car.battery != null ? ` · ${car.battery}%` : "";
       return `<button class="car-card" data-car="${escapeHtml(car.id)}" style="--car:${car.color}" ${taken ? "disabled" : ""}>
@@ -306,7 +307,7 @@ function renderRace(race, entry) {
   if (entry && race.phase === "grid") {
     const waiting = Object.values(race.entries).filter((e) => !e.gridded && !e.dns).length;
     big = entry.gridded ? "ON THE GRID" : "LINING UP";
-    sub = entry.gridded ? `Waiting for ${waiting} more car${waiting === 1 ? "" : "s"}` : "Your car is driving to the start line";
+    sub = entry.gridded && !waiting ? "" : entry.gridded ? `Waiting for ${waiting} more car${waiting === 1 ? "" : "s"}` : "Your car is driving to the start line";
   } else if (entry && race.phase === "countdown") {
     big = String(race.countdown || "");
     sub = "Hit the throttle on GREEN";

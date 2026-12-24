@@ -96,7 +96,7 @@ python -m opendrive
 
 To stop every car at once, press **STOP ALL** on the dashboard (or press Esc), or press Ctrl-C in the terminal.
 
-**Going faster:** the **Speed** menu on the dashboard sets the top speed: Chill (700 mm/s), Normal (1000), Fast (1400) or Insane (1800). With a track map, the hub brakes for each curve and eases off behind a slower car in the same lane, so the extra speed is for the straights. Without a map, every car is held to a speed that's safe in curves. To even out a race, give a car a **Power** handicap (70–100%) on its card.
+**Going faster:** the **Speed** menu on the dashboard sets the top speed: Chill (700 mm/s), Normal (1000), Fast (1400) or Insane (1800). With a track map, the hub plans ahead: it speeds up out of a bend, slows down gently before the next one, holds one steady speed through it, and eases off behind a slower car in the same lane. So the extra speed is for the straights. At Insane the cars also take bends faster than their tires can hold, so expect them to slide. Without a map, every car is held to a speed that's safe in curves. To even out a race, give a car a **Power** handicap (70–100%) on its card.
 
 **Slow lane changes:** below about 300 mm/s real cars ignore lane changes, so the hub briefly speeds a slow car up to 450 mm/s to change lanes. If you pick a lane while standing still, the car changes over once it's rolling.
 
@@ -114,10 +114,14 @@ With a map, a lap only counts if the car drove the whole track: U-turning back a
 
 With everyone holding a car, pick 5 or 10 laps on the dashboard and press **Start race**:
 
-1. **Lining up**: the hub drives every car to the painted start/finish line, each in its own lane. The cars go round slowly and brake at the line, so this can take up to a lap or two. Lanes keep the cars' left-to-right order, so nobody cuts across anybody. A car that's off the track sits the race out. Hands off: throttles are locked.
+1. **Lining up**: the hub drives every car to the painted start/finish line, each in its own lane. The cars go round slowly and brake at the line, so this can take up to a lap or two. Lanes keep the cars' left-to-right order, so nobody cuts across anybody. A car that's off the track, or stuck for 12 seconds, sits the race out. Hands off: throttles are locked.
 2. **Countdown**: the cars' engine lights blink **red, red, red**, then turn **green**. Phones and the dashboard count down with them. Touch the throttle before green and you get a **2-second jump-start penalty**.
 3. **Race**: positions, laps, gaps to the leader and the race clock update live. When you finish, keep driving: it's a victory lap.
 4. **Results**: podium, total times, best laps, the race's fastest lap ⚡ and everyone's reaction time. Press **Race again** or **Free drive**.
+
+**Bots**: short of drivers? Choose 1 to 3 **Bots** and their **Skill** next to the lap count. For one race they drive cars nobody picked, in every mode, and they shoot, dodge mines and overtake. Easy ones are slow and miss a lot; Hard ones are nearly flat out. They never set lap records.
+
+**Line up**: brings every car on the track to the start line, with or without a driver, and leaves it there. It's a quick check that all of them drive and face the right way. If nobody moves after that, **Start race** goes straight to the countdown. Take cars without a driver off the track before you race: they'd be in the way.
 
 **Abort race** or **STOP ALL** stops every car immediately.
 
@@ -126,7 +130,7 @@ With everyone holding a car, pick 5 or 10 laps on the dashboard and press **Star
 Pick a **Mode** next to the lap count (battles need the track map):
 
 - **Battle race**: a normal race, with weapons.
-- **Last car standing**: three lives each, laps don't matter, the last one left wins. After a minute it's sudden death: hits do 2.5 times the damage, and blasters reach further every second until they cover the whole track. A car that stays off the track for 15 seconds is out. Needs two drivers.
+- **Last car standing**: three lives each, laps don't matter, the last one left wins. After a minute it's sudden death: hits do 2.5 times the damage, and blasters reach further every second until they cover the whole track. A car that stays off the track for 15 seconds is out. Needs two drivers (bots count).
 
 | Weapon | Energy | What it does |
 |---|---|---|
@@ -174,6 +178,8 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | Slow cars ignore lane changes | ✅ Measured on four cars: none at 265 mm/s, slow at 300–350, about a second from 420 up |
 | A parked car says it's "not on the track" | ✅ Confirmed: until it has driven for about half a second. So the hub only believes it once the car is moving |
 | Speed level Fast, braking for curves at `curve_speed` 1000 | ✅ Four cars raced two laps on a 15-piece track and none came off, with up to about 1480 mm/s on straights. Insane (at 90%, three cars on tired batteries) was no faster over a lap, and one car came off |
+| Bend speed and fishtailing | ✅ Three cars, 3-lap races at Fast: `curve_speed` 850 instead of 1000 cut the wobble in bends by over 40% on Skull and Guardian, for 12% longer laps. 700 was hardly steadier. So it's 850, and 1000 at Insane |
+| Bots | ✅ A Hard bot drove Nuke to the end of a 3-lap battle race against a test driver |
 | A U-turn makes a car say "not on the track" | ✅ Seen on a real Skull, for one second. The hub waits 2.5 seconds without track codes before believing it |
 | Track codes in curves at speed | ✅ Above about 950 mm/s cars stop reporting codes in curves. The hub follows them by the joints between pieces |
 | Sound and home-screen app on real phones | ❓ Not tried yet |
@@ -199,6 +205,7 @@ Every car drives gently in its own lane, and each one stops as soon as it raises
 - **Phone can't open the page**: the phone and laptop must be on the same Wi-Fi network. Guest and corporate networks often block device-to-device traffic. On macOS, accept the "allow incoming connections" prompt for Python, or check **System Settings → Network → Firewall**. As a last resort, a phone hotspot with the laptop joined to it works.
 - **`scan` finds nothing**: wake the cars (step 3), check that no other app is connected to them, and charge them.
 - **Car connects but won't move**: it must be on the track and able to read it. Lift it, set it back down, and try a higher throttle. Very low speeds can stall on curves.
+- **A car fishtails in bends**: its tires are dusty or worn. Clean them with a damp cloth, use a lower speed level, or give it a lower **Power**.
 - **"OFF TRACK"**: the car lost the track, usually by flying out of a curve at high speed. Put it back on.
 
 ## Development
@@ -218,7 +225,8 @@ opendrive/
   race.py       Lap timing
   racing.py     Race mode: grid, countdown, race, results
   battle.py     Weapons, health, energy, mines and power zones
-  driving.py    Speed assists: braking for curves and slower cars
+  bots.py       Computer drivers that fill the grid
+  driving.py    Speed assists: a smooth plan for curves, and slower cars
   records.py    Driver profiles, best laps, handicaps
   hub.py        Cars, players, claims, safety watchdog, state broadcast
   server.py     aiohttp: pages, /ws WebSocket, QR code

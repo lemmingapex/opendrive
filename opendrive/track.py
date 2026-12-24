@@ -332,6 +332,7 @@ class CarTracker:
         self.recorder = LapRecorder()
         self.backwards = False  # driving the wrong way round the track
         self.entered_at = 0.0
+        self.lane_offset = 0.0  # mm right of the center line, seen driving forwards (the hub knows)
         self._travelled = 0.0  # mm into the current piece, by dead reckoning
         self._moved_at = 0.0
         self._last_seen: int | None = None
@@ -494,6 +495,8 @@ class CarTracker:
         if not self.located:
             return None
         p = self.map.pieces[self.index]
+        if p.turn:  # the map measures along the center line: the outside lane is longer, the inside one shorter
+            speed *= CURVE_RADIUS_MM / (CURVE_RADIUS_MM - p.turn * self.lane_offset)
         self._travelled = min(p.length * 0.95, self._travelled + max(0.0, speed) * max(0.0, now - self._moved_at))
         self._moved_at = max(now, self._moved_at)
         return p.end - self._travelled if self.backwards else p.start + self._travelled

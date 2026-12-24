@@ -21,7 +21,14 @@ $("#scan").addEventListener("click", () => hub.send({ type: "scan" }));
 $("#map-track").addEventListener("click", () => hub.send({ type: "mapTrack" }));
 $("#reset").addEventListener("click", () => hub.send({ type: "resetLaps" }));
 $("#stop-all").addEventListener("click", () => hub.send({ type: "stopAll" }));
-const startRace = () => hub.send({ type: "raceStart", laps: Number($("#race-laps").value), mode: $("#race-mode").value });
+const startRace = () =>
+  hub.send({
+    type: "raceStart",
+    laps: Number($("#race-laps").value),
+    mode: $("#race-mode").value,
+    bots: Number($("#race-bots").value),
+    skill: $("#race-skill").value,
+  });
 $("#speed-level").addEventListener("change", (e) => hub.send({ type: "speedLevel", level: e.target.value }));
 $("#cards").addEventListener("change", (e) => {
   const card = e.target.closest("[data-car-id]");
@@ -45,8 +52,12 @@ $("#sound").addEventListener("click", () => {
   setTimeout(showSound, 150);
 });
 showSound();
+for (const menu of ["#race-mode", "#race-bots"]) {
+  $(menu).addEventListener("change", () => state && renderRaceChrome(state.race)); // they show or hide other menus
+}
 $("#race-start").addEventListener("click", startRace);
 $("#race-again").addEventListener("click", startRace);
+$("#line-up").addEventListener("click", () => hub.send({ type: "lineUp" }));
 $("#race-free").addEventListener("click", () => hub.send({ type: "raceEnd" }));
 $("#race-abort").addEventListener("click", () => hub.send({ type: "raceAbort" }));
 addEventListener("keydown", (e) => {
@@ -78,6 +89,11 @@ function render() {
   renderObstacles(state.obstacles ?? []);
   renderRecords(state.records ?? { table: [] });
   const level = $("#speed-level");
+  if (!level.options.length) {
+    for (const [name, mmPerSecond] of Object.entries(state.speedLevels)) {
+      level.add(new Option(`${name[0].toUpperCase()}${name.slice(1)} (${mmPerSecond} mm/s)`, name));
+    }
+  }
   if (document.activeElement !== level) level.value = state.speedLevel ?? "";
 
   const entries = state.race.entries;
@@ -170,7 +186,7 @@ function updateCard(card, car, position) {
   f.pos.textContent = entry ? `P${entry.pos}` : race.phase === "idle" ? position : "–";
   card.classList.toggle("spectating", race.phase !== "idle" && !entry);
   f.name.textContent = car.name;
-  f.driver.textContent = car.driver ? `${car.driver}${car.driverOnline ? "" : " (away)"}` : "No driver";
+  f.driver.textContent = car.driver ? `${car.bot ? "🤖 " : ""}${car.driver}${car.driverOnline ? "" : " (away)"}` : "No driver";
   const offTrack = car.offTrack;
   f.status.textContent = car.onCharger ? "ON CHARGER" : offTrack ? "OFF TRACK" : car.status;
   f.status.className = `badge ${car.status === "connected" && !offTrack ? "on" : "off"}`;
@@ -227,10 +243,13 @@ function raceTag(race, entry) {
 function renderRaceChrome(race) {
   const phase = race.phase;
   const active = ["grid", "countdown", "racing"].includes(phase);
-  $("#race-start").hidden = phase !== "idle";
+  $("#race-start").hidden = $("#line-up").hidden = phase !== "idle";
   $("#race-mode-box").hidden = active;
   $("#race-laps-box").hidden = active || $("#race-mode").value === "last";
+  $("#race-bots-box").hidden = active;
+  $("#race-skill-box").hidden = active || $("#race-bots").value === "0";
   $("#race-abort").hidden = !active;
+  $("#race-abort").textContent = race.onlyLineUp ? "Stop line-up" : "Abort race";
   $("#race-again").hidden = phase !== "results";
   $("#race-free").hidden = phase !== "results";
   $("#reset").hidden = phase !== "idle";
@@ -244,7 +263,7 @@ function renderRaceChrome(race) {
   let title = "";
   if (phase === "grid") {
     const ready = entries.filter((e) => e.gridded).length;
-    title = `${name} · ${laps} · Lining up: ${ready}/${entries.length} on the grid`;
+    title = `${race.onlyLineUp ? "" : `${name} · ${laps} · `}Lining up: ${ready}/${entries.length} on the ${race.onlyLineUp ? "line" : "grid"}`;
   } else if (phase === "countdown") {
     title = `${name} · ${laps} · Get ready…`;
   } else if (phase === "racing") {

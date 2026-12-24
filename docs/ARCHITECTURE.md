@@ -50,8 +50,9 @@ Phone → hub:
 | `scan`, `stopAll`, `resetLaps` | | Dashboard race control |
 | `fire` | `weapon`, `on` (false = let go of the tractor beam) | Use a weapon |
 | `speedLevel` / `handicap` / `clearObstacle` | `level` / `carId`, `percent` / `carId` | Top speed; one car's share of it; a lost car was taken off the track |
-| `raceStart` / `raceAbort` / `raceEnd` | `laps`, `mode` (`race`/`battle`/`last`) | Start a race, abort it (stops every car), leave the results screen |
-| `mapTrack` | | Drive one car round a slow mapping lap (STOP ALL cancels it) |
+| `raceStart` / `raceAbort` / `raceEnd` | `laps`, `mode` (`race`/`battle`/`last`), `bots` (0–3), `skill` (`easy`/`medium`/`hard`) | Start a race, abort it (stops every car), leave the results screen |
+| `lineUp` | | Drive every car on the track to the line and leave it there (`raceAbort` or STOP ALL cancels it) |
+| `mapTrack` | | Drive every car round slowly until one has done a clean lap (STOP ALL cancels it) |
 
 Hub → phone:
 
@@ -142,9 +143,18 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 
 **Driving assists** ([opendrive/driving.py](../opendrive/driving.py)), always on:
 
-- **Curves**: grip allows a certain speed for each lane's radius. The hub works out the fastest speed from which the car can still brake for every curve ahead, counting 0.12 s of radio delay.
+- **Curves** (`curve_plan`): grip allows a certain speed for each lane's radius. All curves in a row count as one bend with one steady speed, that of its tightest curve in this lane. On the straight in between the hub picks one top speed: where speeding up from the last bend at 1500 mm/s² meets slowing down for the next at 1500. So a straight takes two speed commands: up as the car leaves the bend, down at the braking point. Both are sent early by the 0.12 s the radio takes.
+  - Speeding up waits until the car has really left the bend. The first try sent it early too, and used the length of the center line for every lane and the last reported speed. On real cars that told an outside-lane car to speed up in the middle of the last curve, and Groundshock flew off. Now the tracker counts the real length of the lane, and between reports the car's speed follows what it was told (`Car.speed_now`).
+  - **How fast through a bend** (`curve_speed`, 850 mm/s on the center line; 1000 at Insane): this is what decides whether cars fishtail. Transitions carry the distance each wheel turned, so sliding can be measured: wheel distance against road length, and the left-right difference against the one at line-up speed. In 3-lap races with three real cars, 1000 → 850 cut that wobble in bends from 5.4 to 2.9 cm (Skull) and from 7.1 to 4.0 (Guardian), for 12% longer laps. Nuke, whose tires grip worst, got faster. 700 was hardly any steadier. The smoother plan itself sends a third of the speed commands but did not reduce the sliding.
+- **Lane changes** (`lane_change_accel`): a swerve at the usual 6000 mm/s² pulls harder sideways than a curve does. Above 600 mm/s it's 2500, or 1500 in a curve: about 0.3 s instead of 0.2 s for one lane.
 - **Traffic**: closing in on a slower car in the same lane is limited to 4 mm/s per mm of gap beyond 150 mm.
 - The floor is always `min_speed`, because a slower car can't steer out of the way.
+
+### Bots ✅ (in [opendrive/bots.py](../opendrive/bots.py))
+
+- For one race, the hub gives cars nobody picked to up to three bots. A bot is a normal `Player` with a `BotDriver` instead of a phone. The drive loop asks it for `Moves` (throttle, lane, weapon) 20 times a second and handles them like a phone's messages, so every rule and safety stop applies to bots too.
+- They dodge mines they notice, overtake, move over to line up a shot, and go for power zones when low. A `Skill` sets the pace, reaction time, rate of fire and how often they notice a mine.
+- People come first: outside a race, picking a bot's car takes it over. Bots leave no records.
 
 ### Phase 6: Feel and polish ✅, not yet tried on real phones
 
