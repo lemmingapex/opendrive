@@ -87,7 +87,7 @@ This is the moment to check the hardware assumptions (see [What to verify on rea
 python -m opendrive
 ```
 
-1. Open the dashboard on the laptop: **http://localhost:8080/dashboard**. Cars are found and connected automatically; press **Scan for cars** to pick up any that woke later. Each car has its own color, close to its paint, on its engine light and on every screen: Nuke green, Guardian silver, Skull red, Groundshock blue, Thermo gold, Big Bang orange. Other models get a spare color.
+1. Open the dashboard on the laptop: **http://localhost:8080/dashboard**. Cars are found and connected automatically; press **Scan for cars** to pick up any that woke later. Each car has its own color, close to its paint, on its engine light and on every screen: Nuke green, Guardian silver, Skull red, Groundshock blue, Thermo gold, Big Bang orange. The supertrucks, the Fast & Furious cars, Nuke Phantom and the older Anki Drive cars have theirs too. If two cars would look alike, the second one gets a different color.
 2. On the phone, scan the QR code, type your name, and tap a car. The car pulses its light so you can spot it.
 3. Drive:
    - **Throttle** (right): drag up and down. It stays where you leave it, like the original app.

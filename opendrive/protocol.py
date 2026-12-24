@@ -154,8 +154,9 @@ def fine_lane_offset(lane: int) -> float:
     """Offset from road center (mm) of a fine lane's center."""
     return (lane - (FINE_LANES - 1) / 2) * FINE_LANE_MM
 
-# Car model IDs from the advertisement (community-sourced; unverified for
-# the rarer cars, unknown IDs fall back to "Car N").
+# Car model IDs from the advertisement. 1-4 are in Anki's drive-sdk, 8-20 in
+# github.com/Leicas/overdrive-arena; 5-7 are unconfirmed. 8, 9, 11 and 12 are
+# checked on real cars. Unknown IDs fall back to "Car N".
 MODEL_NAMES = {
     1: "Kourai",
     2: "Boson",
@@ -173,8 +174,9 @@ MODEL_NAMES = {
     15: "Free Wheel",
     16: "X52",
     17: "X52 Ice",
-    18: "MXT",
-    19: "Ice Charger",
+    18: "MXT",  # later sold as Mammoth
+    19: "Ice Charger",  # later sold as Dynamo
+    20: "Nuke Phantom",
 }
 
 

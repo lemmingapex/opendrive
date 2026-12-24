@@ -1,6 +1,7 @@
 """End-to-end race with simulated cars: grid, countdown, jump start, finish, results."""
 
 import asyncio
+import itertools
 import time
 import unittest
 from unittest.mock import PropertyMock, patch
@@ -8,7 +9,7 @@ from unittest.mock import PropertyMock, patch
 from aiohttp.test_utils import TestClient, TestServer
 
 from opendrive import protocol
-from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, MODEL_COLORS, Car, assign_lanes, pick_color
+from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, MODEL_COLORS, OTHER_COLORS, Car, assign_lanes, looks_alike, pick_color
 from opendrive.hub import Settings
 from opendrive.racing import Entry, Race, RaceSettings
 from opendrive.server import HUB, make_app
@@ -410,7 +411,7 @@ class FakeCar(Car):
 
 class ColorTests(unittest.TestCase):
     def test_every_car_gets_its_own_color_in_any_order(self):
-        for models in ((8, 9, 11, 12), (12, 11, 9, 8), (1, None, 11, 9)):
+        for models in ((8, 9, 11, 12), (12, 11, 9, 8), (14, 10, 12, 11), (15, None, 20, 9)):
             used = {}
             for m in models:
                 used[m] = pick_color(m, set(used.values()))
@@ -426,7 +427,19 @@ class ColorTests(unittest.TestCase):
         used = set()
         for _ in range(12):
             used.add(pick_color(None, used))
-        self.assertEqual(len(used), 10)
+        self.assertEqual(len(used), 12)
+
+    def test_every_model_has_a_name_and_its_own_color(self):
+        self.assertEqual(set(MODEL_COLORS), set(protocol.MODEL_NAMES))
+        self.assertEqual(len(set(MODEL_COLORS.values()) | set(OTHER_COLORS)), len(MODEL_COLORS) + len(OTHER_COLORS))
+
+    def test_no_four_cars_look_alike(self):
+        for models in itertools.combinations(MODEL_COLORS, 4):  # in the order they're found
+            used = []
+            for m in models:
+                used.append(pick_color(m, set(used)))
+            for a, b in itertools.combinations(used, 2):
+                self.assertFalse(looks_alike(a, b), (models, used))
 
 
 class LaneTests(unittest.IsolatedAsyncioTestCase):

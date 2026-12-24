@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import math
 import time
 from typing import Callable
 
@@ -68,26 +69,59 @@ def assign_lanes(cars: list["Car"], blocked: set[int] = frozenset()) -> dict[str
 
 
 # Each car's color on its engine light and on every screen, close to its paint
-# so you can tell which car is yours. Skull (black) and Thermo (red) go by
-# their trim: both in red would look the same.
+# so you can tell which car is yours. Black and dark cars go by their trim or a
+# lighter shade: black can't be a light, or be seen on a dark screen. The first
+# six are matched to photos of real cars, the rest to product pictures.
 MODEL_COLORS = {
     8: "#0a6cff",  # Groundshock: blue
-    9: "#ff2a2a",  # Skull: red
-    10: "#ffcc00",  # Thermo: gold
+    9: "#ff2a2a",  # Skull: black with red
+    10: "#ffcc00",  # Thermo: red with gold (red would look like Skull)
     11: "#3ddc3d",  # Nuke: green
     12: "#d5dee6",  # Guardian: silver
     14: "#ff8a1f",  # Big Bang: orange
+    # Supertrucks
+    15: "#9bf03a",  # Free Wheel: lime green and silver
+    16: "#f5222d",  # X52: black and red
+    17: "#8fd3ff",  # X52 Ice: white and blue
+    # Fast & Furious Edition, and the white Nuke
+    18: "#7393c7",  # MXT: blue-gray camouflage
+    19: "#94a3b3",  # Ice Charger: gunmetal gray
+    20: "#ffffff",  # Nuke Phantom: white
+    # The older Anki Drive cars
+    1: "#ffb000",  # Kourai: yellow
+    2: "#b4bfcc",  # Boson: silver
+    3: "#e8174b",  # Rho: dark red
+    4: "#4b5cff",  # Katal: navy blue with gold
+    5: "#ff6a13",  # Hadion: orange
+    6: "#a24bf0",  # Spektrix: shimmering purple
+    7: "#ff7a2e",  # Corax: dark gray with orange
 }
-OTHER_COLORS = ["#bf5af2", "#ff5fb0", "#3fe0e0", "#a88b6a"]  # other models, and a second car of the same model
+OTHER_COLORS = ["#bf5af2", "#ff5fb0", "#3fe0e0", "#a88b6a"]  # unknown models, and cars whose color is taken
+LOOKS_ALIKE = 20.0  # colors closer than this (CIE76 color difference) are easy to mix up
+
+
+def _lab(color: str) -> tuple[float, float, float]:
+    """'#rrggbb' in CIE Lab, where distance is about how different two colors look."""
+    r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+               for v in (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+    x, y, z = (v ** (1 / 3) if v > 0.008856 else 7.787 * v + 16 / 116
+               for v in ((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505,
+                         0.2126 * r + 0.7152 * g + 0.0722 * b,
+                         (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089))
+    return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+
+
+def looks_alike(a: str, b: str) -> bool:
+    return math.dist(_lab(a), _lab(b)) < LOOKS_ALIKE
 
 
 def pick_color(model_id: int | None, used: set[str]) -> str:
-    """A car's own color, or one no other car has. The six known cars keep theirs free for them."""
+    """The car's own color, or another one if a car that's here already looks much the same."""
     own = MODEL_COLORS.get(model_id)
-    if own and own not in used:
-        return own
-    spare = [*OTHER_COLORS, *MODEL_COLORS.values()]
-    return next((c for c in spare if c not in used), spare[len(used) % len(spare)])
+    choices = [*([own] if own else []), *OTHER_COLORS, *MODEL_COLORS.values()]
+    clear = (c for c in choices if not any(looks_alike(c, u) for u in used))
+    unused = (c for c in choices if c not in used)  # a lot of cars: at least not exactly the same
+    return next(clear, None) or next(unused, choices[len(used) % len(choices)])
 
 
 class Car:
