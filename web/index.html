@@ -36,7 +36,6 @@
       <button id="leave" class="ghost">‹ Cars</button>
       <div class="hud-car"><span class="swatch"></span><span id="hud-name"></span></div>
       <div class="hud-tools">
-        <button id="tilt" class="ghost" aria-pressed="false" aria-label="Tilt to steer">TILT</button>
         <button id="sound" class="ghost" aria-pressed="true" aria-label="Sound">🔊</button>
         <div id="hud-battery" class="hud-battery"></div>
       </div>
@@ -85,14 +84,6 @@
 
   <div id="hurt" class="hurt"></div>
   <div id="toast" class="toast"></div>
-  <dialog id="tilt-help" class="dialog">
-    <h2>Tilt to steer</h2>
-    <p>Phones only share their motion sensors with secure pages. Open this one instead:</p>
-    <p><a id="tilt-link"></a></p>
-    <p class="hint">Your phone will warn you about the certificate, because the hub made it itself. Choose
-      <b>Show Details</b> or <b>Advanced</b>, then continue. You keep your name and your car.</p>
-    <button id="tilt-close">Not now</button>
-  </dialog>
   <script type="module" src="/static/js/controller.js"></script>
 </body>
 </html>

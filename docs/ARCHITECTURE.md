@@ -149,6 +149,5 @@ Virtual weapons with **physical consequences**: the hub slows the real car. The 
 ### Phase 6: Feel and polish ✅, not yet tried on real phones
 
 - **Sound**: everything is synthesized with Web Audio ([web/js/sound.js](../web/js/sound.js)): engine hum, weapons, countdown. The dashboard's announcer uses the browser's speech synthesis.
-- **Tilt to steer**: motion sensors need https, so the hub also serves https on port 8443 with its own certificate. The link carries the player id, so the driver keeps their car.
 - **Records and handicaps** in `~/.opendrive/records.json`. Lap records are per track layout, and only laps the map confirms count.
 - **Confetti**, home-screen app manifest and icons.

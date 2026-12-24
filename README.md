@@ -142,7 +142,6 @@ Hits happen to the real cars: they slow down and their lights flash (pulsing whi
 ### 10. Extras
 
 - **Sound**: tap 🔊 on a phone, or click it on the dashboard (which also has an announcer). Browsers stay silent until you've tapped the page once.
-- **Tilt to steer**: tap **TILT** on the phone and lean to change lanes. Phones only allow this on a secure page, so the first time you're sent to an `https://` address on the hub and have to accept a certificate warning. The hub makes that certificate itself with `openssl`.
 - **Add to Home Screen** makes the controller open full screen, like an app.
 - **Records**: drivers' races, wins and takedowns, and the best laps for each track layout, are kept in `~/.opendrive/records.json`.
 
@@ -177,7 +176,7 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | Speed level Fast, braking for curves at `curve_speed` 1000 | ✅ Four cars raced two laps on a 15-piece track and none came off, with up to about 1480 mm/s on straights. Insane (at 90%, three cars on tired batteries) was no faster over a lap, and one car came off |
 | A U-turn makes a car say "not on the track" | ✅ Seen on a real Skull, for one second. The hub waits 2.5 seconds without track codes before believing it |
 | Track codes in curves at speed | ✅ Above about 950 mm/s cars stop reporting codes in curves. The hub follows them by the joints between pieces |
-| Tilt steering, sound and home-screen app on real phones | ❓ Not tried yet |
+| Sound and home-screen app on real phones | ❓ Not tried yet |
 | Negative offset is "left" | ✅ Confirmed: ◀ moves the car to its own left (`--flip-lanes` exists if a car ever disagrees) |
 | U-turn (0x32) | ⚠️ Works about 7 times in 10. Of 27 tries on real cars, 19 worked, 6 spun a full circle and carried on the same way, and 2 came off the track. While lining up, the hub checks the track codes after a turn and tries again: all 9 cars that started the wrong way round reached the line, in under 30 seconds |
 | Position flag 0x40 | ✅ Means "reading this piece backwards": either the piece is laid the other way round, or the car is driving backwards. Only the start/finish piece, or the track map, tells which. Lanes read mirrored on such pieces |
@@ -221,7 +220,6 @@ opendrive/
   battle.py     Weapons, health, energy, mines and power zones
   driving.py    Speed assists: braking for curves and slower cars
   records.py    Driver profiles, best laps, handicaps
-  certs.py      The homemade https certificate for tilt steering
   hub.py        Cars, players, claims, safety watchdog, state broadcast
   server.py     aiohttp: pages, /ws WebSocket, QR code
   __main__.py   CLI: serve | scan | test-drive | battery-test

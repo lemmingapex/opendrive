@@ -2,7 +2,6 @@
 import { confetti } from "./confetti.js";
 import { connectHub, escapeHtml, formatLap } from "./net.js";
 import { createSound } from "./sound.js";
-import { createTilt } from "./tilt.js";
 
 const $ = (sel) => document.querySelector(sel);
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -11,13 +10,6 @@ const clamp01 = (v) => Math.max(0, Math.min(1, v));
 // crypto.randomUUID needs HTTPS; getRandomValues works on plain http.
 function randomId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-// The secure (https) page has its own storage: the link to it carries who we are.
-const handover = new URLSearchParams(location.hash.slice(1));
-if (handover.get("id")) {
-  localStorage.setItem("od.playerId", handover.get("id"));
-  if (handover.get("name")) localStorage.setItem("od.name", handover.get("name"));
-  history.replaceState(null, "", location.pathname);
 }
 const playerId = localStorage.getItem("od.playerId") || randomId();
 localStorage.setItem("od.playerId", playerId);
@@ -33,7 +25,6 @@ let throttle = 0;
 let lastSent = { value: -1, at: 0 };
 let profile = null;
 const sound = createSound("od.sound");
-const tilt = createTilt((dir) => hub.send({ type: "lane", dir }));
 
 const hub = connectHub({
   hello: () => ({ type: "hello", role: "controller", playerId, name: nameInput.value.trim() }),
@@ -484,35 +475,17 @@ for (const type of ["pointerup", "pointercancel"]) {
   });
 }
 
-// --- sound and tilt ---
+// --- sound ---
 addEventListener("pointerdown", () => sound.unlock());
-function showToggles() {
+function showSound() {
   $("#sound").textContent = sound.on ? "🔊" : "🔇";
   $("#sound").setAttribute("aria-pressed", sound.on);
-  $("#tilt").classList.toggle("on", tilt.active);
-  $("#tilt").setAttribute("aria-pressed", tilt.active);
 }
 $("#sound").addEventListener("click", () => {
   sound.setOn(!sound.on);
-  showToggles();
+  showSound();
 });
-$("#tilt").addEventListener("click", async () => {
-  if (tilt.active) {
-    tilt.stop();
-    toast("Tilt steering off");
-  } else if (tilt.supported()) {
-    const ok = await tilt.start().catch(() => false);
-    toast(ok ? "Tilt steering on: lean to change lanes" : "Your phone didn't allow motion sensors");
-  } else if (state?.secureUrl) {
-    const link = $("#tilt-link");
-    link.textContent = state.secureUrl;
-    link.href = `${state.secureUrl}#${new URLSearchParams({ id: playerId, name: nameInput.value })}`;
-    $("#tilt-help").showModal();
-  } else toast("Tilt steering isn't available on this phone");
-  showToggles();
-});
-$("#tilt-close").addEventListener("click", () => $("#tilt-help").close());
-showToggles();
+showSound();
 
 const laneLeft = () => hub.send({ type: "lane", dir: -1 });
 const laneRight = () => hub.send({ type: "lane", dir: 1 });

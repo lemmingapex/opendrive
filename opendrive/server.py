@@ -12,13 +12,11 @@ from pathlib import Path
 import segno
 from aiohttp import WSMsgType, web
 
-from .certs import ssl_context
 from .hub import Hub, Settings
 
 log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-CERT_DIR = Path.home() / ".opendrive"
 HUB = web.AppKey("hub", Hub)
 
 
@@ -126,31 +124,9 @@ def make_app(settings: Settings, join_url: str) -> web.Application:
     return app
 
 
-async def _serve(app: web.Application, host: str, port: int, secure_port: int | None, context) -> None:
-    runner = web.AppRunner(app, handle_signals=True)
-    await runner.setup()
-    try:
-        await web.TCPSite(runner, host, port).start()
-        if context:
-            try:
-                await web.TCPSite(runner, host, secure_port, ssl_context=context).start()
-            except OSError as e:
-                app[HUB].secure_url = None
-                log.warning("No https page (for tilt steering): %s", e)
-        await asyncio.Event().wait()
-    finally:
-        await runner.cleanup()
-
-
-def run(settings: Settings, host: str, port: int, secure_port: int | None = None) -> None:
-    """secure_port: also serve https there (a homemade certificate), for tilt steering."""
-    ip = lan_ip()
-    join_url = f"http://{ip}:{port}/"
+def run(settings: Settings, host: str, port: int) -> None:
+    join_url = f"http://{lan_ip()}:{port}/"
     app = make_app(settings, join_url)
-    context = ssl_context(CERT_DIR, ip) if secure_port else None
-    if context:
-        app[HUB].secure_url = f"https://{ip}:{secure_port}/"
-
     print()
     print("  OpenDrive hub")
     print(f"  Phones join:  {join_url}")
@@ -158,7 +134,4 @@ def run(settings: Settings, host: str, port: int, secure_port: int | None = None
     print()
     segno.make(join_url, error="m").terminal(compact=True)
     print(flush=True)
-    try:
-        asyncio.run(_serve(app, host, port, secure_port, context))
-    except (web.GracefulExit, KeyboardInterrupt):
-        pass
+    web.run_app(app, host=host, port=port, print=None)

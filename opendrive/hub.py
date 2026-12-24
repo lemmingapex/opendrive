@@ -87,7 +87,6 @@ class Hub:
         self.clients: set = set()
         self.scanning = False
         self.join_url = ""
-        self.secure_url: str | None = None  # the same page over https, for tilt steering
         self._dirty = True
         self._events: list[dict] = []
         self._warned_low: set[str] = set()
@@ -848,7 +847,6 @@ class Hub:
             "scanning": self.scanning,
             "sim": bool(self.settings.sim_cars),
             "joinUrl": self.join_url,
-            "secureUrl": self.secure_url,
             "maxSpeed": self.settings.max_speed,
             "speedLevel": next((k for k, v in SPEED_LEVELS.items() if v == self.settings.max_speed), None),
             "obstacles": list(self.obstacles.values()),
