@@ -111,6 +111,17 @@ class HubSimTests(unittest.IsolatedAsyncioTestCase):
             in_bend[level] = self.hub._allowed_speed(player, car)[0]  # no map: any curve could be next
         self.assertAlmostEqual(in_bend["insane"] / in_bend["fast"], 1000 / 850, delta=0.01)
 
+    async def test_insane_is_only_dangerous_near_full_throttle(self):
+        hub, player = self.hub, Player("p", "Ana")
+        hub.settings.max_speed = SPEED_LEVELS["fast"]
+        self.assertEqual(hub._bend_speed(player, 1.0), 850)
+        hub.settings.max_speed = SPEED_LEVELS["insane"]
+        self.assertEqual(hub._bend_speed(player, 0.75), 1000)
+        self.assertAlmostEqual(hub._bend_speed(player, 0.875), 1250)
+        self.assertEqual(hub._bend_speed(player, 1.0), 1500)
+        player.bot = object()
+        self.assertEqual(hub._bend_speed(player, 1.0), 1000)
+
     async def test_silent_phone_stops_car(self):
         ws = await self.join()
         state = await self.wait_for(ws, lambda m: m["type"] == "state" and m["cars"])

@@ -3,6 +3,7 @@
 import asyncio
 import time
 import unittest
+from unittest.mock import PropertyMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -11,7 +12,7 @@ from opendrive.cars import LANE_HOLD_ACCEL, LANE_HOLD_SPEED, LANE_OFFSETS, MODEL
 from opendrive.hub import Settings
 from opendrive.racing import Entry, Race, RaceSettings
 from opendrive.server import HUB, make_app
-from opendrive.sim import SIM_LAYOUT
+from opendrive.sim import SIM_LAYOUT, SimCar
 from opendrive.track import TrackMap
 
 FAST_RACE = RaceSettings(grid_speed=700, grid_timeout=20, beat_seconds=0.4, jump_start_penalty=2.0, finish_timeout=8)
@@ -154,6 +155,35 @@ class RaceSimTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
         self.assertEqual(set(race._parked), {c.id for c in cars[1:]})
         self.assertGreaterEqual(sent.count(protocol.set_speed(700, 800)), 2)  # set off, then a push
+
+    async def test_a_race_ends_when_every_car_has_crashed(self):
+        ws, _ = await self.join("pa", "Ana", 0)
+        self.hub.race.settings = RaceSettings(grid_speed=700, beat_seconds=0.2, all_gone_seconds=1.0)
+        await self.hub.start_race(5)
+        while self.hub.race.phase != "racing":
+            await asyncio.sleep(0.05)
+        with patch.object(SimCar, "off_track", new_callable=PropertyMock, return_value=True):
+            await asyncio.sleep(0.6)
+            self.assertEqual(self.hub.race.phase, "racing")  # time to put it back
+            await asyncio.sleep(1.0)
+        self.assertEqual(self.hub.race.phase, "results")
+        await ws.close()
+
+    async def test_the_first_over_the_line_wins_even_if_it_is_heard_from_last(self):
+        self.assertEqual(await self.wait_connected(), 3)
+        race, (a, b, _) = self.hub.race, list(self.hub.cars.values())
+        race.total_laps, race.go_at = 1, 100.0
+        race.entries = {c.id: Entry(c, c.name) for c in (a, b)}
+        for e in race.entries.values():
+            e.laps.start_at(100.0, None)
+        race._on_line(race.entries[b.id], 110.5, 0)
+        race._on_line(race.entries[a.id], 110.2, 3)
+        self.assertEqual([race.entries[c.id].place for c in (a, b)], [1, 2])
+
+    async def wait_connected(self):
+        while not all(c.connected for c in self.hub.cars.values()) or not self.hub.cars:
+            await asyncio.sleep(0.05)
+        return len(self.hub.cars)
 
     async def test_line_up_brings_every_car_and_a_race_then_starts_right_away(self):
         self.hub._install_map(TrackMap.from_pieces(SIM_LAYOUT), "test")

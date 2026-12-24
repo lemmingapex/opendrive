@@ -437,7 +437,8 @@ class CarTracker:
         if self._pending_line is not None:
             at, steps = self._pending_line
             self._pending_line = None
-            if not self.backwards and self.index in (0, 1):  # 1: the report on piece 0 was missed
+            # Any piece past the line will do: at speed, a car may read nothing for several pieces.
+            if not self.backwards and self.index is not None and self.index < len(self.map) - 1:
                 valid = None if steps is None else steps >= len(self.map) - 1
                 events.append({"kind": "line", "at": at, "valid": valid, "after": self.index})
                 if self.steps is not None and steps is not None:
@@ -463,7 +464,7 @@ class CarTracker:
             self.steps += step
         if step == 1 and self.index == 0:
             self._pending_line = (now, self.steps)
-        elif not (step == 1 and self.index == 1):  # past a piece 0 that went unreported: still pending
+        elif step != 1:
             self._pending_line = None
         return [{"kind": "step", "delta": step}]
 

@@ -194,6 +194,18 @@ class TrackerTests(unittest.TestCase):
         tracker.on_position(34, False, 1)
         self.assertEqual(tracker.on_position(23, False, 2)[0]["kind"], "line")
 
+    def test_a_fast_car_that_reads_nothing_for_a_while_keeps_its_lap(self):
+        # Flat out at Insane, real cars often read their first code three pieces past the line.
+        tracker = CarTracker(self.track)
+        n = len(self.track)
+        tracker.index, tracker.steps, tracker._last_seen = 0, 0, 33
+        lines = []
+        for k in range(1, 2 * n + 4):
+            tracker.on_transition(float(k))
+            if k % n == 3:
+                lines += [e for e in tracker.on_position(self.track.pieces[3].id, False, k + 0.1) if e["kind"] == "line"]
+        self.assertEqual([(e["at"], e["valid"], e["after"]) for e in lines], [(n, True, 3), (2 * n, True, 3)])
+
     def test_setting_off_from_the_line_is_not_a_crossing(self):
         for track in (None, self.track):
             tracker = CarTracker(track)

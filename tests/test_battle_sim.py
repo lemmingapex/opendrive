@@ -212,15 +212,24 @@ class DrivingSimTests(HubCase):
     async def test_speed_level_and_handicap(self):
         d, car = await self.join(0), self.hub.cars["sim-0"]
         await d.ws.send_json({"type": "speedLevel", "level": "insane"})
-        await d.ws.send_json({"type": "handicap", "carId": "sim-0", "percent": 70})
-        d.throttle = 1.0
-        top = 0
-        for _ in range(200):
-            await asyncio.sleep(0.03)
-            top = max(top, car.target_speed)
-        self.assertLessEqual(top, 1260)
-        self.assertGreater(top, 1050)  # faster than the curves allow, on the straights
+
+        async def drive(seconds):
+            top = 0
+            for _ in range(round(seconds / 0.03)):
+                await asyncio.sleep(0.03)
+                top = max(top, car.target_speed)
+            return top
+
+        d.throttle = 0.75
+        self.assertGreater(await drive(6), 1150)  # faster than the curves allow, on the straights
         self.assertEqual(self.events(d, "offtrack"), [])
+        await d.ws.send_json({"type": "handicap", "carId": "sim-0", "percent": 70})
+        await asyncio.sleep(0.2)
+        self.assertLessEqual(await drive(3), 300 + 0.75 * (1260 - 300) + 1)
+        self.assertEqual(self.events(d, "offtrack"), [])
+        await d.ws.send_json({"type": "handicap", "carId": "sim-0", "percent": 100})
+        d.throttle = 1.0  # flat out through the bends: asking for it
+        await self.until(lambda: self.events(d, "offtrack"), 20, "a crash")
 
 
 class ParkedCarTests(unittest.IsolatedAsyncioTestCase):

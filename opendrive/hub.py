@@ -34,7 +34,13 @@ class Settings:
     max_speed: int = 1000  # mm/s at full throttle
     min_speed: int = 300  # mm/s at the bottom of the slider (at 265 real cars ignore lane changes)
     curve_speed: int = 850  # mm/s in the middle of a curve: about as fast as real cars go round without fishtailing
-    insane_curve_speed: int = 1000  # at the Insane speed level they may slide
+    # The Insane speed level is meant to be dangerous. The hub looks after the
+    # car up to this throttle; above it, bends get faster, up to a likely crash.
+    insane_curve_speed: int = 1000  # some sliding, but cars stay on
+    insane_full_curve_speed: int = 1500  # in bends at full throttle: real cars crash now and then at 1450, at once at 1600
+    insane_safe_throttle: float = 0.75
+    insane_accel: int = 2500  # mm/s^2, so short straights are enough to get fast
+    insane_curve_brake: int = 2000
     accel: int = 1500  # mm/s^2 when speeding up
     curve_brake: int = 1500  # mm/s^2 when slowing down for a curve: gentle, or the back slides out
     brake: int = 2500  # mm/s^2 when stopping, or for something in the way
@@ -393,14 +399,28 @@ class Hub:
         if speed and car.target_speed and abs(speed - car.target_speed) < 20:
             return  # not worth a radio message, and every one is a small jerk
         if speed != car.target_speed:
-            car.set_speed(speed, s.accel if speed > car.target_speed else brake)
+            car.set_speed(speed, (s.insane_accel if self._insane else s.accel) if speed > car.target_speed else brake)
+
+    @property
+    def _insane(self) -> bool:
+        return self.settings.max_speed >= SPEED_LEVELS["insane"]
+
+    def _bend_speed(self, player: Player, throttle: float) -> float:
+        """How fast the hub lets this driver into bends (mm/s on the center line)."""
+        s = self.settings
+        if not self._insane:
+            return s.curve_speed
+        if player.bot:  # bots lift off for bends
+            return s.insane_curve_speed
+        risk = max(0.0, (throttle - s.insane_safe_throttle) / (1 - s.insane_safe_throttle))
+        return s.insane_curve_speed + risk * (s.insane_full_curve_speed - s.insane_curve_speed)
 
     def _allowed_speed(self, player: Player, car: Car) -> tuple[int, int]:
         """What the driver asks for, minus what the battle, the next curve and traffic take away.
         And how hard to brake, if that's slower than now."""
         s = self.settings
-        in_curves = s.insane_curve_speed if s.max_speed >= SPEED_LEVELS["insane"] else s.curve_speed
         t = max(0.0, min(1.0, player.throttle))
+        in_curves = self._bend_speed(player, t)
         if t < 0.02:
             return 0, s.brake
         if car.off_track:
@@ -413,10 +433,11 @@ class Hub:
         spot = self.spots.get(car.id)
         brake = s.brake
         if spot is None:  # no map, or lost: any curve could be next
-            speed = min(speed, curve_speed(1, len(LANE_OFFSETS) - 1, in_curves))
+            speed = min(speed, curve_speed(1, len(LANE_OFFSETS) - 1, min(in_curves, s.insane_curve_speed)))
         else:
             others = [o for cid, o in self.spots.items() if cid != car.id]
-            planned, curve_brake = curve_plan(self.track, spot, speed, in_curves, s.accel, s.curve_brake)
+            pull, slow = (s.insane_accel, s.insane_curve_brake) if self._insane else (s.accel, s.curve_brake)
+            planned, curve_brake = curve_plan(self.track, spot, speed, in_curves, pull, slow)
             if planned < speed:
                 speed, brake = planned, min(s.brake, curve_brake)
             traffic = traffic_limit(spot, others, self.track.lap_mm)

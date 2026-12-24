@@ -96,7 +96,7 @@ python -m opendrive
 
 To stop every car at once, press **STOP ALL** on the dashboard (or press Esc), or press Ctrl-C in the terminal.
 
-**Going faster:** the **Speed** menu on the dashboard sets the top speed: Chill (700 mm/s), Normal (1000), Fast (1400) or Insane (1800). With a track map, the hub plans ahead: it speeds up out of a bend, slows down gently before the next one, holds one steady speed through it, and eases off behind a slower car in the same lane. So the extra speed is for the straights. At Insane the cars also take bends faster than their tires can hold, so expect them to slide. Without a map, every car is held to a speed that's safe in curves. To even out a race, give a car a **Power** handicap (70–100%) on its card.
+**Going faster:** the **Speed** menu on the dashboard sets the top speed: Chill (700 mm/s), Normal (1000), Fast (1400) or Insane (1800). With a track map, the hub plans ahead: it speeds up out of a bend, slows down gently before the next one, holds one steady speed through it, and eases off behind a slower car in the same lane. So the extra speed is for the straights. **Insane is dangerous on purpose**: up to three-quarters throttle the hub still gets you round, but above that it lets you into the bends faster and faster, until you fly off. Go flat out on the straights and ease off for the bends. (Bots always ease off.) Without a map, every car is held to a speed that's safe in curves. To even out a race, give a car a **Power** handicap (70–100%) on its card.
 
 **Slow lane changes:** below about 300 mm/s real cars ignore lane changes, so the hub briefly speeds a slow car up to 450 mm/s to change lanes. If you pick a lane while standing still, the car changes over once it's rolling.
 
@@ -179,6 +179,7 @@ The Bluetooth protocol comes from Anki's open-source drive-sdk plus community re
 | A parked car says it's "not on the track" | ✅ Confirmed: until it has driven for about half a second. So the hub only believes it once the car is moving |
 | Speed level Fast, braking for curves at `curve_speed` 1000 | ✅ Four cars raced two laps on a 15-piece track and none came off, with up to about 1480 mm/s on straights. Insane (at 90%, three cars on tired batteries) was no faster over a lap, and one car came off |
 | Bend speed and fishtailing | ✅ Three cars, 3-lap races at Fast: `curve_speed` 850 instead of 1000 cut the wobble in bends by over 40% on Skull and Guardian, for 12% longer laps. 700 was hardly steadier. So it's 850, and 1000 at Insane |
+| Flat out at Insane | ✅ Four cars: bends at 1300 mm/s, no crash in 24 laps; at 1450 one car flew off; at 1600 two of three did right away. So full throttle at Insane means 1500 |
 | Bots | ✅ A Hard bot drove Nuke to the end of a 3-lap battle race against a test driver |
 | A U-turn makes a car say "not on the track" | ✅ Seen on a real Skull, for one second. The hub waits 2.5 seconds without track codes before believing it |
 | Track codes in curves at speed | ✅ Above about 950 mm/s cars stop reporting codes in curves. The hub follows them by the joints between pieces |

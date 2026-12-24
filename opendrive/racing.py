@@ -61,6 +61,7 @@ class RaceSettings:
     finish_timeout: float = 20.0  # after the winner finishes, everyone else gets this long
     last_timeout: float = 300.0  # last car standing: then whoever has most lives and health wins
     gone_seconds: float = 8.0  # last car standing: a car that stays disconnected this long is out...
+    all_gone_seconds: float = 30.0  # race: over when every car still racing has been off the track this long
     off_track_seconds: float = 15.0  # ...and so is one that isn't put back on the track: it can't be hit there
     battle: BattleSettings = field(default_factory=BattleSettings)
 
@@ -378,6 +379,10 @@ class Race:
             still_racing = [e for e in racers if e.finish_time is None and e.car.connected]
             if not still_racing:
                 return
+            for e in still_racing:
+                e.gone_since = (e.gone_since or now) if e.car.off_track else None
+            if all(e.gone_since and now - e.gone_since > self.settings.all_gone_seconds for e in still_racing):
+                return
             finish_times = [e.finish_time for e in racers if e.finish_time is not None]
             if finish_times and now - self.go_at - min(finish_times) > self.settings.finish_timeout:
                 return
@@ -405,7 +410,10 @@ class Race:
         })
         if self.total_laps and e.laps.laps >= self.total_laps:
             e.finish_time = now - self.go_at
-            e.place = 1 + sum(1 for o in self.entries.values() if o is not e and o.finish_time is not None)
+            # By time, not by who we heard from first: fast cars may take a second to confirm they crossed.
+            finished = sorted((o for o in self.entries.values() if o.finish_time is not None), key=lambda o: o.finish_time)
+            for place, o in enumerate(finished, 1):
+                o.place = place
             self.emit({"kind": "finish", "carId": car.id, "car": car.name, "driver": e.driver,
                        "place": e.place, "time": round(e.finish_time, 2)})
             self._spawn(car.set_color(car.color, Effect.THROB, 30))
